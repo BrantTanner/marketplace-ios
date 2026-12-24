@@ -1,0 +1,28 @@
+# Xcode & generated project files (project.yml is the source of truth)
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xccheckout
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+
+# Build outputs & packaging artifacts
+DerivedData/
+build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcresult/
+
+# SwiftPM / tooling
+.swiftpm/
+.build/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*~

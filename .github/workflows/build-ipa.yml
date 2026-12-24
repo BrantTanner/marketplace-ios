@@ -1,0 +1,130 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Generate, Test, and Package Unsigned IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Xcode and install XcodeGen
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          test -d Marketplace.xcodeproj
+
+      - name: Select available iPhone Simulator
+        run: |
+          set -euo pipefail
+          SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for device in devices:
+                  if device.get("isAvailable") and "iPhone" in device.get("name", ""):
+                      candidates.append((runtime, device["name"], device["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          candidates.sort(reverse=True)
+          selected = candidates[0]
+          print(f"Selected simulator: {selected[1]} ({selected[0]}) -> {selected[2]}", file=sys.stderr)
+          print(selected[2])
+          ')
+          echo "SIMULATOR_ID=${SIMULATOR_ID}" >> "$GITHUB_ENV"
+
+      - name: Run XCTest unit tests
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project Marketplace.xcodeproj \
+            -scheme Marketplace \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult
+
+      - name: Build unsigned Release iphoneos app
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project Marketplace.xcodeproj \
+            -scheme Marketplace \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Marketplace.ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Marketplace.app"
+          test -d "$APP_PATH"
+          if [ -d "$APP_PATH/PlugIns" ]; then
+            echo "Error: Unexpected app extensions found in $APP_PATH/PlugIns" >&2
+            exit 1
+          fi
+          rm -rf build/Payload build/Marketplace.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/Marketplace.app
+          (cd build && zip -r -y Marketplace.ipa Payload)
+          ls -lh build/Marketplace.ipa
+
+      - name: Upload Marketplace.ipa workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Marketplace-ipa
+          path: build/Marketplace.ipa
+          if-no-files-found: error
+
+      - name: Publish rolling release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="latest"
+          TITLE="Marketplace iOS (Latest)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES="Automated unsigned iOS Release build for SideStore sideloading (commit ${SHORT_SHA})."
+
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "$TITLE" \
+              --notes "$NOTES"
+            gh release upload "$TAG" build/Marketplace.ipa --clobber
+          else
+            gh release create "$TAG" build/Marketplace.ipa \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi
