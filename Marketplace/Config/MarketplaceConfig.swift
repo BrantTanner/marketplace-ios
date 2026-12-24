@@ -4,6 +4,7 @@ import WebKit
 
 struct MarketplaceConfig: Equatable, Sendable {
     static let marketplaceHomeURL = URL(string: "https://www.facebook.com/marketplace/")!
+    static let marketplaceSavedURL = URL(string: "https://www.facebook.com/marketplace/you/saved")!
     static let desktopMacOSSafariUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
@@ -33,6 +34,7 @@ struct MarketplaceConfig: Equatable, Sendable {
     func makeWebView(frame: CGRect = .zero) -> WKWebView {
         let webView = WKWebView(frame: frame, configuration: makeWebViewConfiguration())
         webView.customUserAgent = userAgent
+        webView.allowsBackForwardNavigationGestures = true
         webView.isOpaque = false
         webView.backgroundColor = .systemBackground
         webView.scrollView.backgroundColor = .systemBackground

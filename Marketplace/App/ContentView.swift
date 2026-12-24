@@ -2,19 +2,52 @@ import SwiftUI
 import UIKit
 
 struct ContentView: View {
-    private let config: MarketplaceConfig
+    @StateObject private var store: MarketplaceAppStore
+    private let externalURLOpener: ExternalURLOpening
 
-    init(config: MarketplaceConfig = MarketplaceConfig()) {
-        self.config = config
+    @MainActor
+    init(
+        config: MarketplaceConfig = MarketplaceConfig(),
+        externalURLOpener: ExternalURLOpening = SystemExternalURLOpener()
+    ) {
+        _store = StateObject(wrappedValue: MarketplaceAppStore(config: config))
+        self.externalURLOpener = externalURLOpener
+    }
+
+    @MainActor
+    init(
+        store: MarketplaceAppStore,
+        externalURLOpener: ExternalURLOpening = SystemExternalURLOpener()
+    ) {
+        _store = StateObject(wrappedValue: store)
+        self.externalURLOpener = externalURLOpener
     }
 
     var body: some View {
-        ZStack {
+        VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                MarketplaceWebView(
+                    config: store.config,
+                    store: store,
+                    externalURLOpener: externalURLOpener
+                )
+
+                LoadingProgressBar(
+                    progress: store.loadingProgress,
+                    isVisible: store.shouldShowLoadingProgress
+                )
+            }
+
+            MarketplaceBottomBar(
+                activeTab: store.activeTab,
+                onSelectTab: { tab in
+                    store.selectTab(tab)
+                }
+            )
+        }
+        .background(
             Color(uiColor: .systemBackground)
                 .ignoresSafeArea()
-
-            MarketplaceWebView(config: config)
-                .ignoresSafeArea(.container, edges: .bottom)
-        }
+        )
     }
 }

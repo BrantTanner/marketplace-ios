@@ -46,6 +46,8 @@ final class MarketplaceNavigationController {
     let config: MarketplaceConfig
     let policy: MarketplaceNavigationPolicy
 
+    var onAllowedURLChange: (@MainActor (URL) -> Void)?
+
     private let externalURLOpener: ExternalURLOpening
     private var hasLoadedInitialRequest = false
     private var urlObservation: NSKeyValueObservation?
@@ -54,11 +56,13 @@ final class MarketplaceNavigationController {
     init(
         config: MarketplaceConfig = MarketplaceConfig(),
         policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy(),
-        externalURLOpener: ExternalURLOpening = SystemExternalURLOpener()
+        externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
+        onAllowedURLChange: (@MainActor (URL) -> Void)? = nil
     ) {
         self.config = config
         self.policy = policy
         self.externalURLOpener = externalURLOpener
+        self.onAllowedURLChange = onAllowedURLChange
     }
 
     func loadInitialRequestIfNeeded(in loader: WebViewRequestLoading) {
@@ -160,6 +164,7 @@ final class MarketplaceNavigationController {
         switch policy.classify(url, isMainFrame: true, isUserInitiated: false) {
         case .allow:
             lastBackstopRedirectedURL = nil
+            onAllowedURLChange?(url)
 
         case .redirectToMarketplace:
             guard url != config.initialURL, lastBackstopRedirectedURL != url else {

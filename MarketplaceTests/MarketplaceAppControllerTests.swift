@@ -1,0 +1,431 @@
+import Combine
+import Foundation
+import UIKit
+import WebKit
+import XCTest
+@testable import Marketplace
+
+@MainActor
+final class MarketplaceAppControllerTests: XCTestCase {
+    // MARK: - Bottom Bar Metadata & WebView Configuration
+
+    func testMarketplaceTabsAndConfigURLsMatchExpectedNavigationShell() {
+        XCTAssertEqual(MarketplaceTab.allCases, [.browse, .filters, .saved, .messenger])
+        XCTAssertEqual(MarketplaceTab.allCases.map(\.title), ["Browse", "Filters", "Saved", "Messenger"])
+        XCTAssertEqual(
+            MarketplaceTab.allCases.map(\.systemImage),
+            ["storefront", "slider.horizontal.3", "bookmark", "message"]
+        )
+
+        XCTAssertEqual(
+            MarketplaceConfig.marketplaceHomeURL.absoluteString,
+            "https://www.facebook.com/marketplace/"
+        )
+        XCTAssertEqual(
+            MarketplaceConfig.marketplaceSavedURL.absoluteString,
+            "https://www.facebook.com/marketplace/you/saved"
+        )
+    }
+
+    func testMakeWebViewEnablesStandardLeftEdgeSwipeBackGesture() {
+        let webView = MarketplaceConfig().makeWebView()
+        XCTAssertTrue(webView.allowsBackForwardNavigationGestures)
+    }
+
+    // MARK: - Bottom Bar Tab Transitions & Emitted Commands
+
+    func testBottomBarTabTransitionsEmitExpectedCommandsAndReserveFiltersAndMessenger() {
+        let store = MarketplaceAppStore()
+        var emittedCommands: [WebViewCommand] = []
+        var cancellables: Set<AnyCancellable> = []
+
+        store.commands
+            .sink { emittedCommands.append($0) }
+            .store(in: &cancellables)
+
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(store.currentURL, MarketplaceConfig.marketplaceHomeURL)
+
+        // Tapping Saved navigates directly to saved Marketplace items.
+        store.selectTab(.saved)
+        XCTAssertEqual(store.activeTab, .saved)
+        XCTAssertEqual(emittedCommands, [.load(MarketplaceConfig.marketplaceSavedURL)])
+
+        // Tapping Browse returns cleanly to the main Marketplace feed.
+        store.selectTab(.browse)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(
+            emittedCommands,
+            [
+                .load(MarketplaceConfig.marketplaceSavedURL),
+                .load(MarketplaceConfig.marketplaceHomeURL),
+            ]
+        )
+
+        // Reserved Filters and Messenger tabs do not emit spurious navigations or corrupt activeTab.
+        store.selectTab(.filters)
+        store.selectTab(.messenger)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(emittedCommands.count, 2)
+
+        // Tapping Browse or Saved while the filter drawer is open closes the drawer.
+        store.setFiltersDrawerOpen(true)
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        store.selectTab(.browse)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(emittedCommands.last, .load(MarketplaceConfig.marketplaceHomeURL))
+
+        store.setFiltersDrawerOpen(true)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        store.selectTab(.saved)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .saved)
+        XCTAssertEqual(emittedCommands.last, .load(MarketplaceConfig.marketplaceSavedURL))
+
+        // Explicit reload emits .reload command.
+        store.reload()
+        XCTAssertEqual(emittedCommands.last, .reload)
+    }
+
+    // MARK: - Active Tab Synchronization
+
+    func testActiveTabSynchronizesWithRouteUpdatesAndFilterDrawerState() {
+        let store = MarketplaceAppStore()
+
+        // Navigating to Saved variants highlights .saved.
+        let savedRoutes = [
+            "https://www.facebook.com/marketplace/you/saved",
+            "https://m.facebook.com/marketplace/you/saved/",
+            "https://www.facebook.com/marketplace/you/saved/items?ref=bookmark",
+            "https://web.facebook.com/Marketplace/You/Saved",
+        ]
+        for rawURL in savedRoutes {
+            let url = makeURL(rawURL)
+            store.updateCurrentURL(url)
+            XCTAssertEqual(store.currentURL, url)
+            XCTAssertEqual(store.activeTab, .saved, "Expected .saved for \(rawURL)")
+        }
+
+        // Non-http(s) URLs like about:blank do not overwrite currentURL or reset activeTab.
+        let lastSavedURL = store.currentURL
+        store.updateCurrentURL(makeURL("about:blank"))
+        XCTAssertEqual(store.currentURL, lastSavedURL)
+        XCTAssertEqual(store.activeTab, .saved)
+
+        // Navigating to Browse, listing detail, search, or lookalike paths highlights .browse.
+        let browseRoutes = [
+            "https://www.facebook.com/marketplace/",
+            "https://www.facebook.com/marketplace/item/1234567890/",
+            "https://www.facebook.com/marketplace/seattle/search?query=desk",
+            "https://www.facebook.com/marketplace/you/saved-lookalike",
+            "https://www.facebook.com/commerce/profile/999/",
+        ]
+        for rawURL in browseRoutes {
+            let url = makeURL(rawURL)
+            store.updateCurrentURL(url)
+            XCTAssertEqual(store.currentURL, url)
+            XCTAssertEqual(store.activeTab, .browse, "Expected .browse for \(rawURL)")
+        }
+
+        // Filter drawer takes visual precedence while open and restores underlying route tab on close.
+        store.updateCurrentURL(makeURL("https://www.facebook.com/marketplace/you/saved"))
+        XCTAssertEqual(store.activeTab, .saved)
+
+        store.setFiltersDrawerOpen(true)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        // Route change while drawer is open updates currentURL while keeping .filters highlighted.
+        let listingURL = makeURL("https://www.facebook.com/marketplace/item/999/")
+        store.updateCurrentURL(listingURL)
+        XCTAssertEqual(store.currentURL, listingURL)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        // Closing the drawer syncs activeTab back to the current route (.browse).
+        store.setFiltersDrawerOpen(false)
+        XCTAssertEqual(store.activeTab, .browse)
+
+        // Re-opening and closing on Saved restores .saved.
+        store.updateCurrentURL(makeURL("https://www.facebook.com/marketplace/you/saved"))
+        store.setFiltersDrawerOpen(true)
+        XCTAssertEqual(store.activeTab, .filters)
+        store.setFiltersDrawerOpen(false)
+        XCTAssertEqual(store.activeTab, .saved)
+    }
+
+    // MARK: - Loading Progress State Transitions
+
+    func testLoadingProgressAndIsLoadingStateTransitions() {
+        let store = MarketplaceAppStore()
+
+        XCTAssertFalse(store.isLoading)
+        XCTAssertEqual(store.loadingProgress, 0.0, accuracy: 0.0001)
+        XCTAssertFalse(store.shouldShowLoadingProgress)
+
+        // Starting a load shows the top progress bar.
+        store.didStartLoading()
+        XCTAssertTrue(store.isLoading)
+        XCTAssertTrue(store.shouldShowLoadingProgress)
+
+        // Partial progress updates remain visible and clamp out-of-range inputs.
+        store.updateLoadingProgress(0.4)
+        XCTAssertEqual(store.loadingProgress, 0.4, accuracy: 0.0001)
+        XCTAssertTrue(store.shouldShowLoadingProgress)
+
+        store.updateLoadingProgress(-0.5)
+        XCTAssertEqual(store.loadingProgress, 0.0, accuracy: 0.0001)
+        store.updateLoadingProgress(1.5)
+        XCTAssertEqual(store.loadingProgress, 1.0, accuracy: 0.0001)
+
+        // Completing load updates URL/tab and hides the progress bar.
+        let savedURL = MarketplaceConfig.marketplaceSavedURL
+        store.didFinishLoading(url: savedURL)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertEqual(store.loadingProgress, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(store.shouldShowLoadingProgress)
+        XCTAssertEqual(store.currentURL, savedURL)
+        XCTAssertEqual(store.activeTab, .saved)
+
+        // Starting another load resets progress from 1.0 back to 0.0 and shows bar again.
+        store.didStartLoading()
+        XCTAssertTrue(store.isLoading)
+        XCTAssertEqual(store.loadingProgress, 0.0, accuracy: 0.0001)
+        XCTAssertTrue(store.shouldShowLoadingProgress)
+
+        // Failing mid-load hides the progress bar and resets progress cleanly.
+        store.updateLoadingProgress(0.55)
+        store.didFailLoading()
+        XCTAssertFalse(store.isLoading)
+        XCTAssertEqual(store.loadingProgress, 0.0, accuracy: 0.0001)
+        XCTAssertFalse(store.shouldShowLoadingProgress)
+    }
+
+    // MARK: - Coordinator Integration: Commands, Gestures, KVO, & Pull-to-Refresh
+
+    func testCoordinatorExecutesStoreCommandsAndSynchronizesRouteAndLoadingObservers() {
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(config: config)
+        let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(config: config, store: store)
+
+        coordinator.attach(to: webView)
+
+        XCTAssertTrue(webView.allowsBackForwardNavigationGestures)
+        XCTAssertNotNil(webView.scrollView.refreshControl)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [MarketplaceConfig.marketplaceHomeURL])
+
+        // Bottom bar tab taps dispatch WebView commands through the store's command stream.
+        store.selectTab(.saved)
+        XCTAssertEqual(
+            webView.loadedRequests.map(\.url),
+            [MarketplaceConfig.marketplaceHomeURL, MarketplaceConfig.marketplaceSavedURL]
+        )
+
+        store.selectTab(.browse)
+        XCTAssertEqual(
+            webView.loadedRequests.map(\.url),
+            [
+                MarketplaceConfig.marketplaceHomeURL,
+                MarketplaceConfig.marketplaceSavedURL,
+                MarketplaceConfig.marketplaceHomeURL,
+            ]
+        )
+
+        // Reload command falls back to loading current/initial URL when WebView has no committed URL yet.
+        store.reload()
+        XCTAssertEqual(webView.reloadCount, 0)
+        XCTAssertEqual(webView.loadedRequests.count, 4)
+
+        // Once WebView has a current URL, reload command invokes WKWebView.reload().
+        let listingURL = makeURL("https://www.facebook.com/marketplace/item/555/")
+        webView.simulateURLChange(to: listingURL)
+        XCTAssertEqual(store.currentURL, listingURL)
+        XCTAssertEqual(store.activeTab, .browse)
+
+        store.reload()
+        XCTAssertEqual(webView.reloadCount, 1)
+
+        // In-page SPA URL transitions observed via KVO keep activeTab synchronized.
+        let savedItemURL = makeURL("https://www.facebook.com/marketplace/you/saved")
+        webView.simulateURLChange(to: savedItemURL)
+        XCTAssertEqual(store.currentURL, savedItemURL)
+        XCTAssertEqual(store.activeTab, .saved)
+
+        // WKNavigationDelegate didCommit & didFinish keep route and loading state synced.
+        let homeURL = MarketplaceConfig.marketplaceHomeURL
+        webView.setStubbedURLWithoutKVO(homeURL)
+        coordinator.webView(webView, didStartProvisionalNavigation: nil)
+        XCTAssertTrue(store.isLoading)
+        XCTAssertTrue(store.shouldShowLoadingProgress)
+
+        coordinator.webView(webView, didCommit: nil)
+        XCTAssertEqual(store.currentURL, homeURL)
+        XCTAssertEqual(store.activeTab, .browse)
+
+        // KVO estimatedProgress and isLoading drive store progress state.
+        webView.simulateIsLoading(true)
+        webView.simulateEstimatedProgress(0.65)
+        XCTAssertEqual(store.loadingProgress, 0.65, accuracy: 0.0001)
+        XCTAssertTrue(store.shouldShowLoadingProgress)
+
+        webView.simulateEstimatedProgress(1.0)
+        webView.simulateIsLoading(false)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertEqual(store.loadingProgress, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(store.shouldShowLoadingProgress)
+
+        // Detaching unsubscribes commands, KVO observers, and refresh control cleanly.
+        coordinator.detach()
+        XCTAssertNil(webView.scrollView.refreshControl)
+
+        let requestCountBeforeDetachTap = webView.loadedRequests.count
+        store.selectTab(.saved)
+        XCTAssertEqual(webView.loadedRequests.count, requestCountBeforeDetachTap)
+
+        webView.simulateEstimatedProgress(0.3)
+        XCTAssertEqual(store.loadingProgress, 1.0, accuracy: 0.0001)
+    }
+
+    func testPullToRefreshReloadsWebViewAndEndsOnFinishFailureAndRedirectCancel() throws {
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(config: config)
+        let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(config: config, store: store)
+
+        coordinator.attach(to: webView)
+        webView.simulateURLChange(to: MarketplaceConfig.marketplaceHomeURL)
+
+        let refreshControl = try XCTUnwrap(webView.scrollView.refreshControl)
+
+        // 1. Pull-to-refresh triggers reload and finishes cleanly on didFinish.
+        refreshControl.beginRefreshing()
+        XCTAssertTrue(refreshControl.isRefreshing)
+        refreshControl.sendActions(for: .valueChanged)
+        XCTAssertEqual(webView.reloadCount, 1)
+
+        coordinator.webView(webView, didStartProvisionalNavigation: nil)
+        coordinator.webView(webView, didFinish: nil)
+        XCTAssertFalse(refreshControl.isRefreshing)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.shouldShowLoadingProgress)
+
+        // 2. Pull-to-refresh ends cleanly and resets loading on didFail.
+        refreshControl.beginRefreshing()
+        refreshControl.sendActions(for: .valueChanged)
+        XCTAssertEqual(webView.reloadCount, 2)
+
+        coordinator.webView(webView, didStartProvisionalNavigation: nil)
+        store.updateLoadingProgress(0.45)
+        coordinator.webView(webView, didFail: nil, withError: URLError(.notConnectedToInternet))
+        XCTAssertFalse(refreshControl.isRefreshing)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertEqual(store.loadingProgress, 0.0, accuracy: 0.0001)
+        XCTAssertFalse(store.shouldShowLoadingProgress)
+
+        // 3. Pull-to-refresh ends cleanly and resets loading on didFailProvisionalNavigation.
+        refreshControl.beginRefreshing()
+        refreshControl.sendActions(for: .valueChanged)
+        XCTAssertEqual(webView.reloadCount, 3)
+
+        coordinator.webView(webView, didStartProvisionalNavigation: nil)
+        coordinator.webView(
+            webView,
+            didFailProvisionalNavigation: nil,
+            withError: URLError(.timedOut)
+        )
+        XCTAssertFalse(refreshControl.isRefreshing)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(store.shouldShowLoadingProgress)
+
+        // 4. Pull-to-refresh ends cleanly when navigation policy cancels/redirects a request.
+        refreshControl.beginRefreshing()
+        XCTAssertTrue(refreshControl.isRefreshing)
+        let actionPolicy = coordinator.decidePolicy(
+            for: NavigationRequestContext(
+                url: makeURL("https://www.facebook.com/groups/12345/"),
+                isMainFrame: true,
+                isUserInitiated: false
+            ),
+            in: webView
+        )
+        XCTAssertEqual(actionPolicy, .cancel)
+        XCTAssertFalse(refreshControl.isRefreshing)
+
+        coordinator.detach()
+    }
+
+    // MARK: - Helpers
+
+    private func makeURL(_ string: String) -> URL {
+        guard let url = URL(string: string) else {
+            XCTFail("Invalid test URL: \(string)")
+            return MarketplaceConfig.marketplaceHomeURL
+        }
+        return url
+    }
+}
+
+private final class SpyWebView: WKWebView {
+    private var hasStubbedURL = false
+    private var stubbedURL: URL?
+
+    private var hasStubbedProgress = false
+    private var stubbedProgress: Double = 0.0
+
+    private var hasStubbedIsLoading = false
+    private var stubbedIsLoading: Bool = false
+
+    private(set) var loadedRequests: [URLRequest] = []
+    private(set) var reloadCount = 0
+
+    override var url: URL? {
+        hasStubbedURL ? stubbedURL : super.url
+    }
+
+    override var estimatedProgress: Double {
+        hasStubbedProgress ? stubbedProgress : super.estimatedProgress
+    }
+
+    override var isLoading: Bool {
+        hasStubbedIsLoading ? stubbedIsLoading : super.isLoading
+    }
+
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        loadedRequests.append(request)
+        return nil
+    }
+
+    override func reload() -> WKNavigation? {
+        reloadCount += 1
+        return nil
+    }
+
+    func setStubbedURLWithoutKVO(_ newURL: URL?) {
+        hasStubbedURL = true
+        stubbedURL = newURL
+    }
+
+    func simulateURLChange(to newURL: URL?) {
+        willChangeValue(forKey: #keyPath(WKWebView.url))
+        hasStubbedURL = true
+        stubbedURL = newURL
+        didChangeValue(forKey: #keyPath(WKWebView.url))
+    }
+
+    func simulateEstimatedProgress(_ progress: Double) {
+        willChangeValue(forKey: #keyPath(WKWebView.estimatedProgress))
+        hasStubbedProgress = true
+        stubbedProgress = progress
+        didChangeValue(forKey: #keyPath(WKWebView.estimatedProgress))
+    }
+
+    func simulateIsLoading(_ loading: Bool) {
+        willChangeValue(forKey: #keyPath(WKWebView.isLoading))
+        hasStubbedIsLoading = true
+        stubbedIsLoading = loading
+        didChangeValue(forKey: #keyPath(WKWebView.isLoading))
+    }
+}

@@ -1,20 +1,29 @@
+import Combine
 import SwiftUI
+import UIKit
 import WebKit
 
 struct MarketplaceWebView: UIViewRepresentable {
     let config: MarketplaceConfig
+    let store: MarketplaceAppStore?
     private let externalURLOpener: ExternalURLOpening
 
     init(
         config: MarketplaceConfig = MarketplaceConfig(),
+        store: MarketplaceAppStore? = nil,
         externalURLOpener: ExternalURLOpening = SystemExternalURLOpener()
     ) {
         self.config = config
+        self.store = store
         self.externalURLOpener = externalURLOpener
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(config: config, externalURLOpener: externalURLOpener)
+        Coordinator(
+            config: config,
+            store: store,
+            externalURLOpener: externalURLOpener
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -38,38 +47,134 @@ struct MarketplaceWebView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let navigationController: MarketplaceNavigationController
+        let store: MarketplaceAppStore?
+
+        private weak var webView: WKWebView?
+        private weak var refreshControl: UIRefreshControl?
+        private var commandCancellable: AnyCancellable?
+        private var progressObservation: NSKeyValueObservation?
+        private var isLoadingObservation: NSKeyValueObservation?
 
         init(
             config: MarketplaceConfig,
+            store: MarketplaceAppStore? = nil,
             externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
             policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy()
         ) {
+            self.store = store
             self.navigationController = MarketplaceNavigationController(
                 config: config,
                 policy: policy,
-                externalURLOpener: externalURLOpener
+                externalURLOpener: externalURLOpener,
+                onAllowedURLChange: { [weak store] url in
+                    store?.updateCurrentURL(url)
+                }
             )
             super.init()
         }
 
-        init(navigationController: MarketplaceNavigationController) {
+        init(
+            navigationController: MarketplaceNavigationController,
+            store: MarketplaceAppStore? = nil
+        ) {
+            self.store = store
             self.navigationController = navigationController
+            if let store {
+                self.navigationController.onAllowedURLChange = { [weak store] url in
+                    store?.updateCurrentURL(url)
+                }
+            }
             super.init()
         }
 
         func attach(to webView: WKWebView) {
+            detach()
+
+            self.webView = webView
+            webView.allowsBackForwardNavigationGestures = true
             webView.navigationDelegate = self
             webView.uiDelegate = self
+
+            let refreshControl = UIRefreshControl()
+            refreshControl.addTarget(
+                self,
+                action: #selector(handlePullToRefresh(_:)),
+                for: .valueChanged
+            )
+            webView.scrollView.refreshControl = refreshControl
+            self.refreshControl = refreshControl
+
+            commandCancellable = store?.commands.sink { [weak self] command in
+                self?.execute(command)
+            }
+
             navigationController.observeURLChanges(in: webView)
+            observeLoadingState(in: webView)
             navigationController.loadInitialRequestIfNeeded(in: webView)
         }
 
         func detach() {
             navigationController.stopObservingURLChanges()
+
+            progressObservation?.invalidate()
+            progressObservation = nil
+
+            isLoadingObservation?.invalidate()
+            isLoadingObservation = nil
+
+            commandCancellable?.cancel()
+            commandCancellable = nil
+
+            if let refreshControl {
+                refreshControl.removeTarget(
+                    self,
+                    action: #selector(handlePullToRefresh(_:)),
+                    for: .valueChanged
+                )
+                if refreshControl.isRefreshing {
+                    refreshControl.endRefreshing()
+                }
+                if webView?.scrollView.refreshControl === refreshControl {
+                    webView?.scrollView.refreshControl = nil
+                }
+            }
+            refreshControl = nil
+            webView = nil
         }
 
         func loadInitialRequestIfNeeded(in webView: WKWebView) {
             navigationController.loadInitialRequestIfNeeded(in: webView)
+        }
+
+        func execute(_ command: WebViewCommand) {
+            guard let webView else {
+                endRefreshingIfNeeded()
+                return
+            }
+
+            switch command {
+            case .load(let url):
+                _ = webView.load(URLRequest(url: url))
+
+            case .reload:
+                if webView.url != nil {
+                    _ = webView.reload()
+                } else {
+                    let fallbackURL = store?.currentURL ?? navigationController.config.initialURL
+                    _ = webView.load(URLRequest(url: fallbackURL))
+                }
+            }
+        }
+
+        func decidePolicy(
+            for context: NavigationRequestContext,
+            in webView: WKWebView
+        ) -> WKNavigationActionPolicy {
+            let actionPolicy = navigationController.decidePolicy(for: context, in: webView)
+            if actionPolicy == .cancel {
+                endRefreshingIfNeeded()
+            }
+            return actionPolicy
         }
 
         func webView(
@@ -84,8 +189,46 @@ struct MarketplaceWebView: UIViewRepresentable {
                 isMainFrame: isMainFrame,
                 isUserInitiated: isUserInitiated
             )
-            let actionPolicy = navigationController.decidePolicy(for: context, in: webView)
+            let actionPolicy = decidePolicy(for: context, in: webView)
             decisionHandler(actionPolicy)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didStartProvisionalNavigation navigation: WKNavigation!
+        ) {
+            store?.didStartLoading()
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didCommit navigation: WKNavigation!
+        ) {
+            store?.updateCurrentURL(webView.url)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didFinish navigation: WKNavigation!
+        ) {
+            store?.didFinishLoading(url: webView.url)
+            endRefreshingIfNeeded()
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didFail navigation: WKNavigation!,
+            withError error: Error
+        ) {
+            handleNavigationFailure(error, in: webView)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didFailProvisionalNavigation navigation: WKNavigation!,
+            withError error: Error
+        ) {
+            handleNavigationFailure(error, in: webView)
         }
 
         func webView(
@@ -105,6 +248,72 @@ struct MarketplaceWebView: UIViewRepresentable {
                 in: webView
             )
             return nil
+        }
+
+        @objc private func handlePullToRefresh(_ sender: UIRefreshControl) {
+            execute(.reload)
+        }
+
+        private func observeLoadingState(in webView: WKWebView) {
+            progressObservation = webView.observe(\.estimatedProgress, options: [.new]) {
+                [weak self, weak webView] _, change in
+                let changedProgress = change.newValue
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        guard let self, let webView else { return }
+                        self.store?.updateLoadingProgress(
+                            changedProgress ?? webView.estimatedProgress
+                        )
+                    }
+                } else {
+                    Task { @MainActor [weak self, weak webView] in
+                        guard let self, let webView else { return }
+                        self.store?.updateLoadingProgress(
+                            changedProgress ?? webView.estimatedProgress
+                        )
+                    }
+                }
+            }
+
+            isLoadingObservation = webView.observe(\.isLoading, options: [.new]) {
+                [weak self, weak webView] _, change in
+                let changedIsLoading = change.newValue
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        guard let self, let webView else { return }
+                        let isLoading = changedIsLoading ?? webView.isLoading
+                        self.store?.updateLoadingState(isLoading: isLoading)
+                        if !isLoading {
+                            self.endRefreshingIfNeeded()
+                        }
+                    }
+                } else {
+                    Task { @MainActor [weak self, weak webView] in
+                        guard let self, let webView else { return }
+                        let isLoading = changedIsLoading ?? webView.isLoading
+                        self.store?.updateLoadingState(isLoading: isLoading)
+                        if !isLoading {
+                            self.endRefreshingIfNeeded()
+                        }
+                    }
+                }
+            }
+        }
+
+        private func handleNavigationFailure(_ error: Error, in webView: WKWebView) {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain,
+               nsError.code == NSURLErrorCancelled,
+               webView.isLoading {
+                return
+            }
+            store?.didFailLoading()
+            endRefreshingIfNeeded()
+        }
+
+        private func endRefreshingIfNeeded() {
+            guard let refreshControl, refreshControl.isRefreshing else { return }
+            refreshControl.endRefreshing()
         }
     }
 }
