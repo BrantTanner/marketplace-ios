@@ -3,20 +3,23 @@ import WebKit
 
 struct MarketplaceWebView: UIViewRepresentable {
     let config: MarketplaceConfig
+    private let externalURLOpener: ExternalURLOpening
 
-    init(config: MarketplaceConfig = MarketplaceConfig()) {
+    init(
+        config: MarketplaceConfig = MarketplaceConfig(),
+        externalURLOpener: ExternalURLOpening = SystemExternalURLOpener()
+    ) {
         self.config = config
+        self.externalURLOpener = externalURLOpener
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(config: config)
+        Coordinator(config: config, externalURLOpener: externalURLOpener)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let webView = config.makeWebView()
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-        context.coordinator.loadInitialRequestIfNeeded(in: webView)
+        context.coordinator.attach(to: webView)
         return webView
     }
 
@@ -26,20 +29,63 @@ struct MarketplaceWebView: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.detach()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+    }
+
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        private let config: MarketplaceConfig
-        private var hasLoadedInitialRequest = false
+        let navigationController: MarketplaceNavigationController
 
-        init(config: MarketplaceConfig) {
-            self.config = config
+        init(
+            config: MarketplaceConfig,
+            externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
+            policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy()
+        ) {
+            self.navigationController = MarketplaceNavigationController(
+                config: config,
+                policy: policy,
+                externalURLOpener: externalURLOpener
+            )
             super.init()
         }
 
+        init(navigationController: MarketplaceNavigationController) {
+            self.navigationController = navigationController
+            super.init()
+        }
+
+        func attach(to webView: WKWebView) {
+            webView.navigationDelegate = self
+            webView.uiDelegate = self
+            navigationController.observeURLChanges(in: webView)
+            navigationController.loadInitialRequestIfNeeded(in: webView)
+        }
+
+        func detach() {
+            navigationController.stopObservingURLChanges()
+        }
+
         func loadInitialRequestIfNeeded(in webView: WKWebView) {
-            guard !hasLoadedInitialRequest else { return }
-            hasLoadedInitialRequest = true
-            webView.load(URLRequest(url: config.initialURL))
+            navigationController.loadInitialRequestIfNeeded(in: webView)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            let isUserInitiated = navigationAction.navigationType == .linkActivated
+            let context = NavigationRequestContext(
+                url: navigationAction.request.url,
+                isMainFrame: isMainFrame,
+                isUserInitiated: isUserInitiated
+            )
+            let actionPolicy = navigationController.decidePolicy(for: context, in: webView)
+            decisionHandler(actionPolicy)
         }
 
         func webView(
@@ -48,9 +94,16 @@ struct MarketplaceWebView: UIViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if navigationAction.targetFrame == nil {
-                webView.load(navigationAction.request)
-            }
+            let context = NavigationRequestContext(
+                url: navigationAction.request.url,
+                isMainFrame: true,
+                isUserInitiated: true
+            )
+            navigationController.handlePopupRequest(
+                context,
+                originalRequest: navigationAction.request,
+                in: webView
+            )
             return nil
         }
     }
