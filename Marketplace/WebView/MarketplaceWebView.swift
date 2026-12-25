@@ -46,11 +46,14 @@ struct MarketplaceWebView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        typealias JavaScriptEvaluator = @MainActor (WKWebView, String) -> Void
+
         let navigationController: MarketplaceNavigationController
         let webRuntimeBridge: WebRuntimeBridge
         let store: MarketplaceAppStore?
 
         private let refreshControlFactory: @MainActor () -> UIRefreshControl
+        private let evaluateJavaScript: JavaScriptEvaluator
         private weak var webView: WKWebView?
         private weak var refreshControl: UIRefreshControl?
         private var commandCancellable: AnyCancellable?
@@ -62,10 +65,14 @@ struct MarketplaceWebView: UIViewRepresentable {
             store: MarketplaceAppStore? = nil,
             externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
             policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy(),
-            refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() }
+            refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() },
+            evaluateJavaScript: @escaping JavaScriptEvaluator = { webView, script in
+                webView.evaluateJavaScript(script, completionHandler: nil)
+            }
         ) {
             self.store = store
             self.refreshControlFactory = refreshControlFactory
+            self.evaluateJavaScript = evaluateJavaScript
             self.navigationController = MarketplaceNavigationController(
                 config: config,
                 policy: policy,
@@ -84,10 +91,14 @@ struct MarketplaceWebView: UIViewRepresentable {
         init(
             navigationController: MarketplaceNavigationController,
             store: MarketplaceAppStore? = nil,
-            refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() }
+            refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() },
+            evaluateJavaScript: @escaping JavaScriptEvaluator = { webView, script in
+                webView.evaluateJavaScript(script, completionHandler: nil)
+            }
         ) {
             self.store = store
             self.refreshControlFactory = refreshControlFactory
+            self.evaluateJavaScript = evaluateJavaScript
             self.navigationController = navigationController
             self.webRuntimeBridge = WebRuntimeBridge()
             if let store {
@@ -171,6 +182,9 @@ struct MarketplaceWebView: UIViewRepresentable {
 
             case .blockedRoute(let url, _):
                 navigationController.handleBlockedRoute(url, in: webView)
+
+            case .filtersStateChanged(let isOpen):
+                store?.setFiltersDrawerOpen(isOpen)
             }
         }
 
@@ -191,6 +205,19 @@ struct MarketplaceWebView: UIViewRepresentable {
                     let fallbackURL = store?.currentURL ?? navigationController.config.initialURL
                     _ = webView.load(URLRequest(url: fallbackURL))
                 }
+
+            case .toggleFiltersDrawer:
+                evaluateJavaScript(
+                    webView,
+                    "window.__marketplaceRuntime && window.__marketplaceRuntime.toggleFiltersDrawer();"
+                )
+
+            case .setFiltersDrawerOpen(let isOpen):
+                let argument = isOpen ? "true" : "false"
+                evaluateJavaScript(
+                    webView,
+                    "window.__marketplaceRuntime && window.__marketplaceRuntime.setFiltersDrawerOpen(\(argument));"
+                )
             }
         }
 

@@ -7,6 +7,7 @@ const {
   MARKETPLACE_BROWSE_HTML,
   MARKETPLACE_FEED_GRID_HTML,
   MARKETPLACE_LISTING_DETAIL_HTML,
+  MARKETPLACE_FILTER_SIDEBAR_HTML,
   AUTH_AND_CONSENT_HTML,
 } = require("./fixtures");
 const { BUNDLED_CSS, BUNDLED_JS, createRuntimeEnv } = require("./harness");
@@ -45,7 +46,12 @@ test("bundled CSS and JS contain no remote loading or obfuscated Facebook class 
   assert.doesNotMatch(BUNDLED_CSS, /@import/i);
   assert.doesNotMatch(BUNDLED_CSS, /url\(\s*['"]?https?:/i);
 
-  // Every CSS rule block must be scoped under html.mp-layout-active.
+  // Every CSS rule block must be scoped under html.mp-layout-active
+  // (with optional runtime-owned .mp-filters-open state modifier on html).
+  const ALLOWED_ROOT_PREFIXES = [
+    "html.mp-layout-active.mp-filters-open",
+    "html.mp-layout-active",
+  ];
   const cssWithoutComments = BUNDLED_CSS.replace(/\/\*[\s\S]*?\*\//g, "");
   const selectorBlocks = cssWithoutComments
     .split("}")
@@ -55,16 +61,17 @@ test("bundled CSS and JS contain no remote loading or obfuscated Facebook class 
   for (const block of selectorBlocks) {
     for (const selector of block.split(",")) {
       const trimmed = selector.trim();
-      const isRootOnly = trimmed === "html.mp-layout-active";
-      const isScopedDescendant = trimmed.startsWith("html.mp-layout-active ");
+      const matchedPrefix = ALLOWED_ROOT_PREFIXES.find(
+        (prefix) => trimmed === prefix || trimmed.startsWith(prefix + " ")
+      );
       assert.ok(
-        isRootOnly || isScopedDescendant,
+        matchedPrefix,
         `Every stylesheet selector must be scoped under html.mp-layout-active; found: ${trimmed}`
       );
       // Guard against brittle obfuscated Facebook class names (e.g. .x1n2onr6, ._2s25)
       // outside quoted attribute values (e.g. href^="/home.php").
       const withoutScopeAndQuotedValues = trimmed
-        .slice("html.mp-layout-active".length)
+        .slice(matchedPrefix.length)
         .replace(/"[^"]*"|'[^']*'/g, '""');
       assert.doesNotMatch(
         withoutScopeAndQuotedValues,
@@ -1017,6 +1024,308 @@ test("dynamic SPA transition from browse feed to listing detail tags asynchronou
       document.getElementById("feed-grid").getAttribute("data-mp-browse-grid"),
       "true"
     );
+  } finally {
+    env.cleanup();
+  }
+});
+
+// ============================================================================
+// 10. Slide-Over Marketplace Filter Drawer & Backdrop Scrim (Ticket #7)
+// ============================================================================
+
+test("filter sidebar is semantically tagged, hidden off-canvas by default, and slides over a dimmed backdrop when toggled", async () => {
+  const env = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FILTER_SIDEBAR_HTML,
+  });
+
+  try {
+    const { window, document, messages, clearRecordedEvents } = env;
+    clearRecordedEvents();
+
+    const sidebar = document.getElementById("marketplace-filter-sidebar");
+    const main = document.getElementById("marketplace-feed-main");
+    const feedGrid = document.getElementById("feed-grid");
+    const globalNav = document.getElementById("fb-global-nav");
+    const chatDock = document.getElementById("chat-dock-mw");
+
+    // 1. Only the Marketplace filter sidebar is tagged (never global nav, chat dock, or main).
+    assert.equal(sidebar.getAttribute("data-mp-filter-sidebar"), "true");
+    assert.equal(globalNav.hasAttribute("data-mp-filter-sidebar"), false);
+    assert.equal(chatDock.hasAttribute("data-mp-filter-sidebar"), false);
+    assert.equal(main.hasAttribute("data-mp-filter-sidebar"), false);
+    assert.equal(
+      document.querySelectorAll('[data-mp-filter-sidebar="true"]').length,
+      1
+    );
+
+    // 2. Hidden off-canvas by default (position: fixed removes it from flow so listings get 100% width).
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.equal(document.documentElement.getAttribute("data-mp-filters-open"), "false");
+
+    const closedSidebarStyle = window.getComputedStyle(sidebar);
+    assert.equal(closedSidebarStyle.position, "fixed");
+    assert.equal(closedSidebarStyle.transform, "translateX(-100%)");
+    assert.equal(closedSidebarStyle.visibility, "hidden");
+    assert.equal(closedSidebarStyle.pointerEvents, "none");
+
+    // Listing feed occupies full screen width with 2-column grid.
+    const mainStyle = window.getComputedStyle(main);
+    assert.equal(mainStyle.width, "100%");
+    assert.equal(mainStyle.maxWidth, "100%");
+    assert.equal(feedGrid.getAttribute("data-mp-browse-grid"), "true");
+
+    // Selling link inside the sidebar stays hidden.
+    assert.equal(isHidden(window, document.getElementById("sidebar-create-selling")), true);
+
+    // Single dimmed backdrop scrim exists and is hidden by default.
+    const backdrops = document.querySelectorAll('[data-mp-filter-backdrop="true"]');
+    assert.equal(backdrops.length, 1);
+    const backdrop = backdrops[0];
+    const closedBackdropStyle = window.getComputedStyle(backdrop);
+    assert.equal(closedBackdropStyle.position, "fixed");
+    assert.equal(closedBackdropStyle.opacity, "0");
+    assert.equal(closedBackdropStyle.visibility, "hidden");
+    assert.equal(closedBackdropStyle.pointerEvents, "none");
+
+    // 3. Opening drawer slides sidebar onscreen, dims backdrop, locks background scroll, and notifies native.
+    const opened = window.__marketplaceRuntime.toggleFiltersDrawer();
+    assert.equal(opened, true);
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), true);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), true);
+    assert.equal(document.documentElement.getAttribute("data-mp-filters-open"), "true");
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: true }]);
+
+    const openSidebarStyle = window.getComputedStyle(sidebar);
+    assert.equal(openSidebarStyle.transform, "translateX(0)");
+    assert.equal(openSidebarStyle.visibility, "visible");
+    assert.equal(openSidebarStyle.pointerEvents, "auto");
+
+    const openBackdropStyle = window.getComputedStyle(backdrop);
+    assert.equal(openBackdropStyle.opacity, "1");
+    assert.equal(openBackdropStyle.visibility, "visible");
+    assert.equal(openBackdropStyle.pointerEvents, "auto");
+
+    assert.equal(window.getComputedStyle(document.documentElement).overflow, "hidden");
+    assert.equal(window.getComputedStyle(document.body).overflow, "hidden");
+
+    // Calling setFiltersDrawerOpen(true) again when already open is idempotent (no duplicate event).
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    assert.equal(messages.filtersStateChanged.length, 1);
+
+    // If Facebook overwrites <html class="..."> while open, both mp-layout-active and mp-filters-open are preserved.
+    document.documentElement.className = "_9dls __fb-dark-mode";
+    await wait(0);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), true);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), true);
+
+    // 4. Toggling closed slides sidebar back off-canvas, hides backdrop, and emits filtersStateChanged(false).
+    clearRecordedEvents();
+    const afterToggle = window.__marketplaceRuntime.toggleFiltersDrawer();
+    assert.equal(afterToggle, false);
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.equal(document.documentElement.getAttribute("data-mp-filters-open"), "false");
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    assert.equal(window.getComputedStyle(sidebar).transform, "translateX(-100%)");
+    assert.equal(window.getComputedStyle(sidebar).visibility, "hidden");
+    assert.equal(window.getComputedStyle(backdrop).opacity, "0");
+    assert.equal(window.getComputedStyle(backdrop).pointerEvents, "none");
+
+    // 5. closeFiltersDrawer() closes an open drawer and emits filtersStateChanged(false).
+    clearRecordedEvents();
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: true }]);
+    window.__marketplaceRuntime.closeFiltersDrawer();
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: true }, { isOpen: false }]);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("clicking dimmed backdrop or selecting a category closes the filter drawer while search and filter controls keep it open", () => {
+  const env = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FILTER_SIDEBAR_HTML,
+  });
+
+  try {
+    const { window, document, messages, clearRecordedEvents } = env;
+
+    // Prevent jsdom default navigation on allowed category anchors while recording whether runtime cancelled them.
+    let lastBubbleDefaultPrevented = null;
+    let bodyClickCount = 0;
+    document.body.addEventListener("click", (ev) => {
+      bodyClickCount += 1;
+      lastBubbleDefaultPrevented = ev.defaultPrevented;
+      ev.preventDefault();
+    });
+
+    // 1. Clicking dimmed backdrop dismisses the open drawer, stops propagation, and notifies native.
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    clearRecordedEvents();
+    bodyClickCount = 0;
+
+    const backdrop = document.querySelector('[data-mp-filter-backdrop="true"]');
+    const backdropEvent = dispatchElementClick(window, backdrop);
+    assert.equal(backdropEvent.defaultPrevented, true);
+    assert.equal(bodyClickCount, 0, "Backdrop dismiss click must not bubble through to underlying feed");
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // 2. Interacting with search input, clear button, location, price inputs, sort select,
+    //    filter toggle buttons, "See all categories" expander, or sidebar heading keeps drawer OPEN.
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    clearRecordedEvents();
+
+    const stayOpenControlIDs = [
+      "sidebar-heading",
+      "sidebar-search-input",
+      "sidebar-clear-search",
+      "sidebar-location-btn",
+      "sidebar-min-price",
+      "sidebar-max-price",
+      "sidebar-sort-select",
+      "sidebar-local-pickup-toggle",
+      "categories-see-all",
+    ];
+
+    for (const id of stayOpenControlIDs) {
+      dispatchElementClick(window, document.getElementById(id));
+      assert.equal(
+        window.__marketplaceRuntime.isFiltersDrawerOpen(),
+        true,
+        `Clicking #${id} inside drawer must keep filter drawer open`
+      );
+      assert.equal(
+        messages.filtersStateChanged.length,
+        0,
+        `Clicking #${id} must not emit filtersStateChanged`
+      );
+    }
+
+    // 3. Clicking a category link (including nested <span>) auto-closes drawer without blocking navigation.
+    clearRecordedEvents();
+    bodyClickCount = 0;
+    lastBubbleDefaultPrevented = null;
+
+    const vehiclesSpan = document.querySelector("#category-vehicles span");
+    dispatchElementClick(window, vehiclesSpan);
+
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.equal(lastBubbleDefaultPrevented, false, "Category link click must still navigate normally");
+    assert.equal(bodyClickCount, 1);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // 4. Clicking an absolute Facebook category URL also auto-closes drawer cleanly.
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    clearRecordedEvents();
+    dispatchElementClick(window, document.getElementById("category-electronics"));
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // 5. Clicking a button-based category item inside the Categories section also auto-closes drawer.
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    clearRecordedEvents();
+    dispatchElementClick(window, document.getElementById("category-garden-btn"));
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("filter sidebar rendered dynamically via MutationObserver is tagged and lifecycle teardown closes drawer cleanly", async () => {
+  const dynamicHTML = `<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Marketplace</title></head>
+  <body>
+    <div id="shell">
+      <main role="main" id="feed-main">
+        <div id="grid">
+          <div><a href="/marketplace/item/111/"><img src="a.jpg" /><span>$10</span><span>Lamp</span></a></div>
+          <div><a href="/marketplace/item/222/"><img src="b.jpg" /><span>$20</span><span>Table</span></a></div>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>`;
+
+  const env = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: dynamicHTML,
+  });
+
+  try {
+    const { window, document, messages, clearRecordedEvents } = env;
+
+    // Initially no sidebar exists yet.
+    assert.equal(document.querySelector('[data-mp-filter-sidebar="true"]'), null);
+
+    // Mount Facebook's desktop filter sidebar dynamically after initial render.
+    const shell = document.getElementById("shell");
+    const dynamicSidebar = document.createElement("div");
+    dynamicSidebar.id = "dynamic-left-rail";
+    dynamicSidebar.setAttribute("role", "navigation");
+    dynamicSidebar.setAttribute("aria-label", "Marketplace");
+    dynamicSidebar.innerHTML = `
+      <input type="search" aria-label="Search Marketplace" />
+      <a href="/marketplace/category/vehicles">Vehicles</a>
+      <a href="/marketplace/category/electronics">Electronics</a>
+    `;
+    shell.insertBefore(dynamicSidebar, document.getElementById("feed-main"));
+
+    await wait(100);
+
+    assert.equal(dynamicSidebar.getAttribute("data-mp-filter-sidebar"), "true");
+    assert.equal(window.getComputedStyle(dynamicSidebar).position, "fixed");
+    assert.equal(window.getComputedStyle(dynamicSidebar).transform, "translateX(-100%)");
+    assert.equal(document.querySelectorAll('[data-mp-filter-backdrop="true"]').length, 1);
+
+    // 1. Disabling custom layout while drawer is open closes drawer, removes backdrop, and notifies native.
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    clearRecordedEvents();
+
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.equal(dynamicSidebar.hasAttribute("data-mp-filter-sidebar"), false);
+    assert.equal(document.querySelector('[data-mp-filter-backdrop="true"]'), null);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // Trying to open drawer while layout is disabled stays closed and notifies native { isOpen: false }.
+    clearRecordedEvents();
+    const openedWhileDisabled = window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    assert.equal(openedWhileDisabled, false);
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // 2. Re-enable layout, open drawer, then SPA-navigate to checkpoint/auth -> closes drawer & removes backdrop.
+    window.__marketplaceRuntime.setLayoutEnabled(true);
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    clearRecordedEvents();
+
+    window.history.pushState({}, "", "/checkpoint/1501092823525282/");
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.equal(document.querySelector('[data-mp-filter-backdrop="true"]'), null);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // 3. Return to Marketplace, open drawer, then destroy() -> closes drawer, removes backdrop, emits false.
+    window.history.pushState({}, "", "/marketplace/");
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    clearRecordedEvents();
+
+    window.__marketplaceRuntime.destroy();
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.equal(document.documentElement.hasAttribute("data-mp-filters-open"), false);
+    assert.equal(document.querySelector('[data-mp-filter-backdrop="true"]'), null);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
   } finally {
     env.cleanup();
   }

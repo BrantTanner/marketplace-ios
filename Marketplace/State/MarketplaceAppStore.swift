@@ -52,6 +52,8 @@ enum MarketplaceTab: String, CaseIterable, Identifiable, Equatable, Sendable {
 enum WebViewCommand: Equatable, Sendable {
     case load(URL)
     case reload
+    case toggleFiltersDrawer
+    case setFiltersDrawerOpen(Bool)
 }
 
 @MainActor
@@ -147,8 +149,11 @@ final class MarketplaceAppStore: ObservableObject {
     }
 
     func didFinishLoading(url: URL? = nil) {
+        isFiltersDrawerOpen = false
         if let url {
             updateCurrentURL(url)
+        } else {
+            syncActiveTab()
         }
         isLoading = false
         loadingProgress = 1.0
@@ -160,20 +165,30 @@ final class MarketplaceAppStore: ObservableObject {
     }
 
     private func openBrowse() {
+        let wasDrawerOpen = isFiltersDrawerOpen
         isFiltersDrawerOpen = false
         activeTab = .browse
+        if wasDrawerOpen {
+            commandSubject.send(.setFiltersDrawerOpen(false))
+        }
         commandSubject.send(.load(MarketplaceConfig.marketplaceHomeURL))
     }
 
     private func openSaved() {
+        let wasDrawerOpen = isFiltersDrawerOpen
         isFiltersDrawerOpen = false
         activeTab = .saved
+        if wasDrawerOpen {
+            commandSubject.send(.setFiltersDrawerOpen(false))
+        }
         commandSubject.send(.load(MarketplaceConfig.marketplaceSavedURL))
     }
 
-    // Reserved for Ticket #7: slide-over filter drawer toggle via WebView JS bridge.
     private func handleFiltersTabSelection() {
+        let nextOpenState = !isFiltersDrawerOpen
+        isFiltersDrawerOpen = nextOpenState
         syncActiveTab()
+        commandSubject.send(.setFiltersDrawerOpen(nextOpenState))
     }
 
     // Reserved for Ticket #8: standalone Facebook Messenger app handoff.

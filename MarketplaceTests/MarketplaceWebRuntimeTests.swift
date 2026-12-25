@@ -58,9 +58,13 @@ final class MarketplaceWebRuntimeTests: XCTestCase {
 
         XCTAssertTrue(styleScript.source.contains(WebRuntimeInjector.styleElementID))
         XCTAssertTrue(styleScript.source.contains("mp-layout-active"))
+        XCTAssertTrue(styleScript.source.contains("data-mp-filter-sidebar"))
+        XCTAssertTrue(styleScript.source.contains("data-mp-filter-backdrop"))
         XCTAssertTrue(runtimeScript.source.contains("__marketplaceRuntime"))
         XCTAssertTrue(runtimeScript.source.contains("routeChanged"))
         XCTAssertTrue(runtimeScript.source.contains("blockedRoute"))
+        XCTAssertTrue(runtimeScript.source.contains("filtersStateChanged"))
+        XCTAssertTrue(runtimeScript.source.contains("setFiltersDrawerOpen"))
     }
 
     // MARK: - Weak Script Message Handler Memory Safety
@@ -184,6 +188,70 @@ final class MarketplaceWebRuntimeTests: XCTestCase {
             body: ["url": "https://www.facebook.com/reels/"]
         )
         XCTAssertEqual(webView.loadedRequests.count, 4)
+    }
+
+    func testFiltersStateChangedBridgeParsingAndCoordinatorSynchronization() {
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "filtersStateChanged", body: ["isOpen": true]),
+            .filtersStateChanged(true)
+        )
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "filtersStateChanged", body: ["isOpen": false]),
+            .filtersStateChanged(false)
+        )
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "filtersStateChanged", body: true),
+            .filtersStateChanged(true)
+        )
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "filtersStateChanged", body: false),
+            .filtersStateChanged(false)
+        )
+        XCTAssertNil(WebRuntimeMessage.parse(name: "filtersStateChanged", body: ["isOpen": "true"]))
+        XCTAssertNil(WebRuntimeMessage.parse(name: "filtersStateChanged", body: [:]))
+        XCTAssertNil(WebRuntimeMessage.parse(name: "filtersStateChanged", body: 123))
+
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(config: config)
+        let webView = RuntimeSpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(config: config, store: store)
+
+        coordinator.attach(to: webView)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
+
+        // Opening via web bridge updates drawer state and highlights Filters tab.
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.filtersStateChanged.rawValue,
+            body: ["isOpen": true]
+        )
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        // Malformed payload does not corrupt drawer state.
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.filtersStateChanged.rawValue,
+            body: ["isOpen": "invalid"]
+        )
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        // Closing via web bridge restores underlying active tab.
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.filtersStateChanged.rawValue,
+            body: ["isOpen": false]
+        )
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
+
+        // Detaching ignores subsequent filtersStateChanged notifications.
+        coordinator.detach()
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.filtersStateChanged.rawValue,
+            body: ["isOpen": true]
+        )
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
     }
 
     // MARK: - Helpers

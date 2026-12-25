@@ -4,22 +4,22 @@ import WebKit
 enum WebRuntimeMessageName: String, CaseIterable, Equatable, Sendable {
     case routeChanged = "routeChanged"
     case blockedRoute = "blockedRoute"
+    case filtersStateChanged = "filtersStateChanged"
 }
 
 enum WebRuntimeMessage: Equatable, Sendable {
     case routeChanged(URL)
     case blockedRoute(url: URL?, rawURL: String?)
+    case filtersStateChanged(Bool)
 
     static func parse(name: String, body: Any) -> WebRuntimeMessage? {
         guard let messageName = WebRuntimeMessageName(rawValue: name) else {
             return nil
         }
 
-        let rawURL = extractURLString(from: body)
-
         switch messageName {
         case .routeChanged:
-            guard let rawURL,
+            guard let rawURL = extractURLString(from: body),
                   let url = URL(string: rawURL),
                   let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https"
@@ -29,8 +29,15 @@ enum WebRuntimeMessage: Equatable, Sendable {
             return .routeChanged(url)
 
         case .blockedRoute:
+            let rawURL = extractURLString(from: body)
             let parsedURL = rawURL.flatMap(URL.init(string:))
             return .blockedRoute(url: parsedURL, rawURL: rawURL)
+
+        case .filtersStateChanged:
+            guard let isOpen = extractFiltersOpenState(from: body) else {
+                return nil
+            }
+            return .filtersStateChanged(isOpen)
         }
     }
 
@@ -50,6 +57,29 @@ enum WebRuntimeMessage: Equatable, Sendable {
             return nil
         }
         return trimmed
+    }
+
+    private static func extractFiltersOpenState(from body: Any) -> Bool? {
+        if let boolValue = extractBool(from: body) {
+            return boolValue
+        }
+        if let dictionary = body as? [String: Any] {
+            return extractBool(from: dictionary["isOpen"])
+        }
+        return nil
+    }
+
+    private static func extractBool(from value: Any?) -> Bool? {
+        guard let value else { return nil }
+        if type(of: value) == Bool.self, let boolValue = value as? Bool {
+            return boolValue
+        }
+        if let number = value as? NSNumber,
+           CFGetTypeID(number) == CFBooleanGetTypeID()
+        {
+            return number.boolValue
+        }
+        return nil
     }
 }
 

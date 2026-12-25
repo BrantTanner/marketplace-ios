@@ -31,6 +31,7 @@ function createRuntimeEnv({
   const messages = {
     routeChanged: [],
     blockedRoute: [],
+    filtersStateChanged: [],
   };
   const redirects = [];
 
@@ -49,6 +50,11 @@ function createRuntimeEnv({
           blockedRoute: {
             postMessage(payload) {
               messages.blockedRoute.push(JSON.parse(JSON.stringify(payload)));
+            },
+          },
+          filtersStateChanged: {
+            postMessage(payload) {
+              messages.filtersStateChanged.push(JSON.parse(JSON.stringify(payload)));
             },
           },
         },
@@ -79,6 +85,7 @@ function createRuntimeEnv({
   function clearRecordedEvents() {
     messages.routeChanged.length = 0;
     messages.blockedRoute.length = 0;
+    messages.filtersStateChanged.length = 0;
     redirects.length = 0;
   }
 

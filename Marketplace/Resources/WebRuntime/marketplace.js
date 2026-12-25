@@ -1,5 +1,5 @@
 /*
- * Bundled Marketplace iOS Web Runtime Script (Tickets #5 & #6)
+ * Bundled Marketplace iOS Web Runtime Script (Tickets #5, #6 & #7)
  *
  * Injected at document start (main frame only) from the local app bundle with
  * zero remote script loading.
@@ -8,12 +8,15 @@
  *   1. Auth-safe root layout class (`mp-layout-active`) management.
  *   2. Mobile viewport meta tag enforcement (with clean restoration on auth
  *      routes, Diagnostics layout disable, and teardown).
- *   3. Throttled MutationObserver semantic tagging for Marketplace browse
- *      grids (2-column square-thumbnail grid) and listing detail split panes
- *      (vertical mobile stack).
- *   4. Client-side SPA route guardrails (`history.pushState`, `history.replaceState`,
+ *   3. Throttled MutationObserver semantic tagging for the Marketplace filter
+ *      sidebar (slide-over drawer + dimmed backdrop), browse grids (2-column
+ *      square-thumbnail grid), and listing detail split panes (vertical stack).
+ *   4. Bidirectional native-synced filter drawer state (`filtersStateChanged`,
+ *      backdrop dismiss, and category-selection auto-close).
+ *   5. Client-side SPA route guardrails (`history.pushState`, `history.replaceState`,
  *      `popstate`, and capturing anchor click interception).
- *   5. Structured native bridge notifications (`routeChanged`, `blockedRoute`).
+ *   6. Structured native bridge notifications (`routeChanged`, `blockedRoute`,
+ *      `filtersStateChanged`).
  */
 (function initMarketplaceWebRuntime(win, doc) {
   "use strict";
@@ -28,12 +31,18 @@
   }
 
   var ROOT_LAYOUT_CLASS = "mp-layout-active";
+  var FILTERS_OPEN_CLASS = "mp-filters-open";
+  var FILTERS_OPEN_ATTR = "data-mp-filters-open";
+  var FILTER_SIDEBAR_ATTR = "data-mp-filter-sidebar";
+  var FILTER_BACKDROP_ATTR = "data-mp-filter-backdrop";
   var MARKETPLACE_HOME_URL = "https://www.facebook.com/marketplace/";
   var MOBILE_VIEWPORT_CONTENT =
     "width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover";
   var MANAGED_VIEWPORT_ATTR = "data-mp-managed-viewport";
   var TAG_THROTTLE_MS = 50;
   var MAX_LINK_SHIM_DEPTH = 3;
+
+  var FILTER_TAG_ATTRS = [FILTER_SIDEBAR_ATTR];
 
   var BROWSE_TAG_ATTRS = [
     "data-mp-browse-grid",
@@ -52,7 +61,8 @@
 
   var FLOW_TAG_ATTRS = ["data-mp-flow-container"];
 
-  var ALL_SEMANTIC_TAG_ATTRS = BROWSE_TAG_ATTRS.concat(
+  var ALL_SEMANTIC_TAG_ATTRS = FILTER_TAG_ATTRS.concat(
+    BROWSE_TAG_ATTRS,
     DETAIL_TAG_ATTRS,
     FLOW_TAG_ATTRS
   );
@@ -117,6 +127,7 @@
       typeof externalConfig.navigateTo === "function"
         ? externalConfig.navigateTo
         : null,
+    filtersDrawerOpen: false,
     destroyed: false,
   };
 
@@ -406,6 +417,12 @@
     });
   }
 
+  function emitFiltersStateChanged(isOpen) {
+    postNativeMessage("filtersStateChanged", {
+      isOpen: Boolean(isOpen),
+    });
+  }
+
   function redirectToMarketplace() {
     if (typeof state.navigateTo === "function") {
       state.navigateTo(MARKETPLACE_HOME_URL);
@@ -419,6 +436,25 @@
       }
     } catch (_) {
       // Ignore location errors in restricted contexts.
+    }
+  }
+
+  function syncFiltersRootState(layoutActive) {
+    var root = doc.documentElement;
+    if (!root || !root.classList) {
+      return;
+    }
+    var shouldShowFilters = Boolean(layoutActive && state.filtersDrawerOpen);
+    if (root.classList.contains(FILTERS_OPEN_CLASS) !== shouldShowFilters) {
+      root.classList.toggle(FILTERS_OPEN_CLASS, shouldShowFilters);
+    }
+    if (layoutActive) {
+      var expectedAttr = shouldShowFilters ? "true" : "false";
+      if (root.getAttribute(FILTERS_OPEN_ATTR) !== expectedAttr) {
+        root.setAttribute(FILTERS_OPEN_ATTR, expectedAttr);
+      }
+    } else if (root.hasAttribute(FILTERS_OPEN_ATTR)) {
+      root.removeAttribute(FILTERS_OPEN_ATTR);
     }
   }
 
@@ -441,6 +477,7 @@
     if (currentlyActive !== shouldActivate) {
       root.classList.toggle(ROOT_LAYOUT_CLASS, shouldActivate);
     }
+    syncFiltersRootState(shouldActivate);
     return shouldActivate;
   }
 
@@ -673,7 +710,9 @@
     }
     return Boolean(
       el.closest(
-        '[role="banner"], [role="navigation"], [role="complementary"], nav, aside'
+        '[role="banner"], [role="navigation"], [role="complementary"], nav, aside, [' +
+          FILTER_SIDEBAR_ATTR +
+          '="true"]'
       )
     );
   }
@@ -1223,17 +1262,401 @@
     syncTagSet("data-mp-flow-container", activeFlow);
   }
 
+  // ==========================================================================
+  // Slide-Over Marketplace Filter Sidebar Tagging, Backdrop & Drawer State
+  // ==========================================================================
+
+  var filterBackdropEl = null;
+
+  function isGlobalFacebookNavOrBanner(el) {
+    if (!el || typeof el.closest !== "function") {
+      return true;
+    }
+    if (
+      el.closest(
+        '[role="banner"], [data-pagelet="TopNav"], [data-pagelet="BlueBar"]'
+      )
+    ) {
+      return true;
+    }
+    var label = (el.getAttribute("aria-label") || "").trim().toLowerCase();
+    if (label === "facebook" || label === "account controls and settings") {
+      return true;
+    }
+    return false;
+  }
+
+  function hasMarketplaceSearchControl(el) {
+    return Boolean(
+      el.querySelector(
+        'input[type="search"], input[aria-label*="Search Marketplace" i], input[placeholder*="Search Marketplace" i], [role="search"] input'
+      )
+    );
+  }
+
+  function countMarketplaceCategoryLinks(el) {
+    var links = el.querySelectorAll('a[href*="/marketplace/category/"]');
+    return links ? links.length : 0;
+  }
+
+  function hasMarketplaceFilterOrLocationControl(el) {
+    if (
+      el.querySelector(
+        '[aria-label*="Location" i], [aria-label*="Filter" i], [aria-label*="Sort" i], [aria-label*="Price" i], [aria-label*="Radius" i], [aria-label*="Distance" i], input[placeholder*="Min" i], input[placeholder*="Max" i], select'
+      )
+    ) {
+      return true;
+    }
+    var headings = el.querySelectorAll('h1, h2, h3, h4, [role="heading"]');
+    for (var i = 0; i < headings.length; i += 1) {
+      var headingText = (headings[i].textContent || "").trim().toLowerCase();
+      if (
+        headingText === "filters" ||
+        headingText === "categories" ||
+        headingText === "location" ||
+        headingText === "price"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function scoreFilterSidebarCandidate(el) {
+    if (!el || el.nodeType !== 1) {
+      return 0;
+    }
+    if (
+      isGlobalFacebookNavOrBanner(el) ||
+      isChatOrPopupRegion(el) ||
+      el.closest('[role="dialog"]') ||
+      el.closest('[role="main"]') ||
+      el.getAttribute("role") === "main" ||
+      el.querySelector('[role="main"]') ||
+      el.querySelector('[data-mp-detail-layout="true"]') ||
+      el.querySelector('[data-mp-browse-grid="true"]')
+    ) {
+      return 0;
+    }
+
+    var coreScore = 0;
+    if (hasMarketplaceSearchControl(el)) {
+      coreScore += 4;
+    }
+    var categoryLinkCount = countMarketplaceCategoryLinks(el);
+    if (categoryLinkCount >= 2) {
+      coreScore += 5;
+    } else if (categoryLinkCount === 1) {
+      coreScore += 4;
+    }
+    if (hasMarketplaceFilterOrLocationControl(el)) {
+      coreScore += 3;
+    }
+
+    if (coreScore < 3) {
+      return 0;
+    }
+
+    var totalScore = coreScore;
+    var label = (el.getAttribute("aria-label") || "").toLowerCase();
+    if (label.indexOf("marketplace") !== -1) {
+      totalScore += 2;
+    }
+    if (
+      el.querySelector(
+        'a[href="/marketplace/"], a[href^="/marketplace/you/saved"]'
+      )
+    ) {
+      totalScore += 1;
+    }
+    return totalScore;
+  }
+
+  function tagFilterSidebar() {
+    var sidebars = new Set();
+
+    if (!doc.body) {
+      clearTagAttributes(FILTER_TAG_ATTRS);
+      return null;
+    }
+
+    var candidates = doc.querySelectorAll(
+      '[role="navigation"], aside, [role="complementary"], nav, [data-pagelet*="LeftRail" i], [data-pagelet*="MarketplaceLeftNav" i]'
+    );
+
+    var best = null;
+    for (var i = 0; i < candidates.length; i += 1) {
+      var candidate = candidates[i];
+      var score = scoreFilterSidebarCandidate(candidate);
+      if (score <= 0) {
+        continue;
+      }
+      var depth = getElementDepth(candidate);
+      if (
+        !best ||
+        score > best.score ||
+        (score === best.score && depth < best.depth)
+      ) {
+        best = {
+          element: candidate,
+          score: score,
+          depth: depth,
+        };
+      }
+    }
+
+    if (best) {
+      sidebars.add(best.element);
+    }
+
+    syncTagSet(FILTER_SIDEBAR_ATTR, sidebars);
+    return best ? best.element : null;
+  }
+
+  function ensureFilterBackdrop() {
+    if (state.destroyed || !doc.body || !isLayoutActive()) {
+      return null;
+    }
+
+    var existing = doc.querySelectorAll("[" + FILTER_BACKDROP_ATTR + '="true"]');
+    if (existing.length > 0) {
+      filterBackdropEl = existing[0];
+      for (var i = 1; i < existing.length; i += 1) {
+        if (existing[i].parentNode) {
+          existing[i].parentNode.removeChild(existing[i]);
+        }
+      }
+      return filterBackdropEl;
+    }
+
+    var backdrop = doc.createElement("div");
+    backdrop.setAttribute(FILTER_BACKDROP_ATTR, "true");
+    backdrop.setAttribute("aria-hidden", "true");
+    doc.body.appendChild(backdrop);
+    filterBackdropEl = backdrop;
+    return backdrop;
+  }
+
+  function removeFilterBackdrop() {
+    var existing = doc.querySelectorAll("[" + FILTER_BACKDROP_ATTR + '="true"]');
+    for (var i = 0; i < existing.length; i += 1) {
+      if (existing[i].parentNode) {
+        existing[i].parentNode.removeChild(existing[i]);
+      }
+    }
+    filterBackdropEl = null;
+  }
+
+  function isFiltersDrawerOpen() {
+    return Boolean(state.filtersDrawerOpen);
+  }
+
+  function setFiltersDrawerOpen(isOpen) {
+    var nextOpen = Boolean(isOpen);
+    if (state.destroyed) {
+      return false;
+    }
+
+    if (nextOpen && !isLayoutActive()) {
+      state.filtersDrawerOpen = false;
+      syncFiltersRootState(false);
+      removeFilterBackdrop();
+      emitFiltersStateChanged(false);
+      return false;
+    }
+
+    if (nextOpen) {
+      if (!doc.querySelector("[" + FILTER_SIDEBAR_ATTR + '="true"]')) {
+        tagFilterSidebar();
+      }
+      ensureFilterBackdrop();
+    }
+
+    var previousOpen = state.filtersDrawerOpen;
+    state.filtersDrawerOpen = nextOpen;
+    syncFiltersRootState(isLayoutActive());
+
+    if (previousOpen !== nextOpen) {
+      emitFiltersStateChanged(nextOpen);
+    }
+    return state.filtersDrawerOpen;
+  }
+
+  function toggleFiltersDrawer() {
+    return setFiltersDrawerOpen(!state.filtersDrawerOpen);
+  }
+
+  function closeFiltersDrawer() {
+    return setFiltersDrawerOpen(false);
+  }
+
+  function closeFiltersDrawerForInactiveLayout() {
+    var wasOpen = state.filtersDrawerOpen;
+    state.filtersDrawerOpen = false;
+    syncFiltersRootState(false);
+    removeFilterBackdrop();
+    if (wasOpen) {
+      emitFiltersStateChanged(false);
+    }
+  }
+
+  function isFormControlOrInteractiveFilter(el, boundary) {
+    var cursor = el;
+    while (cursor && cursor !== boundary && cursor !== doc.documentElement) {
+      var tag = cursor.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        tag === "OPTION" ||
+        tag === "LABEL"
+      ) {
+        return true;
+      }
+      if (
+        cursor.getAttribute &&
+        cursor.getAttribute("contenteditable") === "true"
+      ) {
+        return true;
+      }
+      cursor = cursor.parentElement;
+    }
+    return false;
+  }
+
+  function isCategoryHref(rawHref) {
+    if (!rawHref) {
+      return false;
+    }
+    try {
+      var parsed = new URL(
+        String(rawHref),
+        (win.location && win.location.href) || MARKETPLACE_HOME_URL
+      );
+      var host = (parsed.hostname || "").toLowerCase();
+      if (!isFacebookWebHost(host)) {
+        return false;
+      }
+      var path = normalizePath(parsed.pathname);
+      return (
+        path === "/marketplace/category" ||
+        path.startsWith("/marketplace/category/")
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isNonCategoryFilterControl(el) {
+    if (!el) {
+      return false;
+    }
+    if (
+      el.hasAttribute("aria-expanded") ||
+      el.hasAttribute("aria-haspopup") ||
+      el.hasAttribute("aria-pressed") ||
+      el.hasAttribute("aria-checked")
+    ) {
+      return true;
+    }
+    var typeAttr = (el.getAttribute("type") || "").toLowerCase();
+    if (typeAttr === "reset" || typeAttr === "submit") {
+      return true;
+    }
+    var combined = (
+      (el.getAttribute("aria-label") || "") +
+      " " +
+      (el.textContent || "")
+    )
+      .trim()
+      .toLowerCase();
+    if (
+      /\b(clear|search|filter|filters|sort|location|radius|distance|price|reset|apply|close|expand|collapse|see all|see more|show more|show less)\b/.test(
+        combined
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isInsideCategorySection(el, sidebar) {
+    var cursor = el ? el.parentElement : null;
+    while (cursor && cursor !== sidebar && cursor !== doc.documentElement) {
+      var label = (cursor.getAttribute("aria-label") || "").toLowerCase();
+      if (label.indexOf("categor") !== -1) {
+        return true;
+      }
+      var pagelet = (cursor.getAttribute("data-pagelet") || "").toLowerCase();
+      if (pagelet.indexOf("categor") !== -1) {
+        return true;
+      }
+      cursor = cursor.parentElement;
+    }
+    return false;
+  }
+
+  function isCategorySelectionTarget(target, sidebar) {
+    if (!target || !sidebar) {
+      return false;
+    }
+    var element =
+      target.nodeType === 1 ? target : target.parentElement || null;
+    if (!element || !sidebar.contains(element)) {
+      return false;
+    }
+    if (isFormControlOrInteractiveFilter(element, sidebar)) {
+      return false;
+    }
+
+    var anchor = element.closest("a[href]");
+    if (anchor && sidebar.contains(anchor)) {
+      if (isCategoryHref(anchor.getAttribute("href"))) {
+        return true;
+      }
+      if (
+        isInsideCategorySection(anchor, sidebar) &&
+        !isNonCategoryFilterControl(anchor)
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    var clickable = element.closest(
+      'button, [role="button"], [role="link"], [role="menuitem"], [role="option"]'
+    );
+    if (clickable && sidebar.contains(clickable)) {
+      if (
+        isInsideCategorySection(clickable, sidebar) &&
+        !isNonCategoryFilterControl(clickable)
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   function runSemanticTagging() {
     if (state.destroyed || !doc.body) {
       return;
     }
     if (!isLayoutActive()) {
       clearAllSemanticTags();
+      removeFilterBackdrop();
       return;
     }
 
-    // Tag listing detail split panes first so browse tagging never re-tags
-    // links inside the active detail view.
+    // Tag the Marketplace filter sidebar first so browse/detail/flow passes
+    // never tag controls inside the slide-over drawer.
+    var filterSidebar = tagFilterSidebar();
+    if (filterSidebar || state.filtersDrawerOpen) {
+      ensureFilterBackdrop();
+    }
+
+    // Tag listing detail split panes before browse tagging so browse never
+    // re-tags links inside the active detail view.
     var detailContainer = tagListingDetail();
     var browseGrids = tagBrowseFeed();
 
@@ -1315,6 +1738,7 @@
       runSemanticTagging();
     } else {
       cancelScheduledTagging();
+      closeFiltersDrawerForInactiveLayout();
       clearAllSemanticTags();
     }
     return shouldActivate;
@@ -1405,47 +1829,86 @@
       return;
     }
 
+    var targetEl =
+      event.target && event.target.nodeType === 1
+        ? event.target
+        : event.target && event.target.parentElement
+          ? event.target.parentElement
+          : null;
+
+    if (
+      state.filtersDrawerOpen &&
+      targetEl &&
+      typeof targetEl.closest === "function" &&
+      targetEl.closest("[" + FILTER_BACKDROP_ATTR + '="true"]')
+    ) {
+      event.preventDefault();
+      if (typeof event.stopPropagation === "function") {
+        event.stopPropagation();
+      }
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      setFiltersDrawerOpen(false);
+      return;
+    }
+
     var anchor = findClosestAnchor(event.target);
-    if (!anchor) {
-      return;
+    if (anchor) {
+      var rawHref = anchor.getAttribute("href");
+      if (rawHref) {
+        var trimmedHref = rawHref.trim();
+        if (
+          trimmedHref &&
+          !trimmedHref.startsWith("#") &&
+          !/^javascript:/i.test(trimmedHref)
+        ) {
+          var decision = classifyURL(trimmedHref, win.location.href);
+          if (decision.action === "block") {
+            event.preventDefault();
+            if (typeof event.stopPropagation === "function") {
+              event.stopPropagation();
+            }
+            if (typeof event.stopImmediatePropagation === "function") {
+              event.stopImmediatePropagation();
+            }
+            emitBlockedRoute(decision.url, decision.reason);
+            return;
+          }
+
+          if (decision.action === "redirectToMarketplace") {
+            event.preventDefault();
+            if (typeof event.stopPropagation === "function") {
+              event.stopPropagation();
+            }
+            if (typeof event.stopImmediatePropagation === "function") {
+              event.stopImmediatePropagation();
+            }
+            if (state.filtersDrawerOpen) {
+              setFiltersDrawerOpen(false);
+            }
+            emitBlockedRoute(decision.url, decision.reason);
+            redirectToMarketplace();
+            return;
+          }
+        }
+      }
     }
 
-    var rawHref = anchor.getAttribute("href");
-    if (!rawHref) {
-      return;
-    }
-
-    var trimmedHref = rawHref.trim();
-    if (!trimmedHref || trimmedHref.startsWith("#")) {
-      return;
-    }
-    if (/^javascript:/i.test(trimmedHref)) {
-      return;
-    }
-
-    var decision = classifyURL(trimmedHref, win.location.href);
-    if (decision.action === "block") {
-      event.preventDefault();
-      if (typeof event.stopPropagation === "function") {
-        event.stopPropagation();
+    if (
+      state.filtersDrawerOpen &&
+      targetEl &&
+      typeof targetEl.closest === "function"
+    ) {
+      var activeSidebar = targetEl.closest(
+        "[" + FILTER_SIDEBAR_ATTR + '="true"]'
+      );
+      if (
+        activeSidebar &&
+        isCategorySelectionTarget(event.target, activeSidebar)
+      ) {
+        setFiltersDrawerOpen(false);
       }
-      if (typeof event.stopImmediatePropagation === "function") {
-        event.stopImmediatePropagation();
-      }
-      emitBlockedRoute(decision.url, decision.reason);
-      return;
-    }
-
-    if (decision.action === "redirectToMarketplace") {
-      event.preventDefault();
-      if (typeof event.stopPropagation === "function") {
-        event.stopPropagation();
-      }
-      if (typeof event.stopImmediatePropagation === "function") {
-        event.stopImmediatePropagation();
-      }
-      emitBlockedRoute(decision.url, decision.reason);
-      redirectToMarketplace();
     }
   }
 
@@ -1479,6 +1942,7 @@
     if (state.destroyed) {
       return;
     }
+    closeFiltersDrawerForInactiveLayout();
     state.destroyed = true;
     cancelScheduledTagging();
     if (bodyObserver) {
@@ -1502,6 +1966,8 @@
     doc.removeEventListener("DOMContentLoaded", handleDOMContentLoaded, false);
     if (doc.documentElement && doc.documentElement.classList) {
       doc.documentElement.classList.remove(ROOT_LAYOUT_CLASS);
+      doc.documentElement.classList.remove(FILTERS_OPEN_CLASS);
+      doc.documentElement.removeAttribute(FILTERS_OPEN_ATTR);
     }
     delete win.__marketplaceRuntime;
   }
@@ -1509,6 +1975,7 @@
   win.__marketplaceRuntime = {
     initialized: true,
     rootLayoutClass: ROOT_LAYOUT_CLASS,
+    filtersOpenClass: FILTERS_OPEN_CLASS,
     marketplaceHomeURL: MARKETPLACE_HOME_URL,
     mobileViewportContent: MOBILE_VIEWPORT_CONTENT,
     isLayoutEnabled: function () {
@@ -1522,6 +1989,10 @@
     syncLayout: function () {
       return syncLayoutState(win.location.href);
     },
+    isFiltersDrawerOpen: isFiltersDrawerOpen,
+    setFiltersDrawerOpen: setFiltersDrawerOpen,
+    toggleFiltersDrawer: toggleFiltersDrawer,
+    closeFiltersDrawer: closeFiltersDrawer,
     classifyURL: classifyURL,
     isAuthRoute: isAuthRoute,
     destroy: destroy,

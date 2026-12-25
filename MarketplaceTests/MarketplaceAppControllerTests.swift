@@ -34,7 +34,7 @@ final class MarketplaceAppControllerTests: XCTestCase {
 
     // MARK: - Bottom Bar Tab Transitions & Emitted Commands
 
-    func testBottomBarTabTransitionsEmitExpectedCommandsAndReserveFiltersAndMessenger() {
+    func testBottomBarTabTransitionsEmitExpectedCommandsAndReserveMessenger() {
         let store = MarketplaceAppStore()
         var emittedCommands: [WebViewCommand] = []
         var cancellables: Set<AnyCancellable> = []
@@ -62,29 +62,53 @@ final class MarketplaceAppControllerTests: XCTestCase {
             ]
         )
 
-        // Reserved Filters and Messenger tabs do not emit spurious navigations or corrupt activeTab.
-        store.selectTab(.filters)
+        // Reserved Messenger tab does not emit spurious navigations or corrupt activeTab.
         store.selectTab(.messenger)
         XCTAssertEqual(store.activeTab, .browse)
         XCTAssertEqual(emittedCommands.count, 2)
 
-        // Tapping Browse or Saved while the filter drawer is open closes the drawer.
-        store.setFiltersDrawerOpen(true)
+        // Tapping Filters toggles the filter drawer and syncs activeTab.
+        emittedCommands.removeAll()
+        store.selectTab(.filters)
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+        XCTAssertEqual(emittedCommands, [.setFiltersDrawerOpen(true)])
+
+        store.selectTab(.filters)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(
+            emittedCommands,
+            [.setFiltersDrawerOpen(true), .setFiltersDrawerOpen(false)]
+        )
+
+        // Tapping Browse while the filter drawer is open closes the drawer before loading Marketplace home.
+        emittedCommands.removeAll()
+        store.selectTab(.filters)
         XCTAssertTrue(store.isFiltersDrawerOpen)
         XCTAssertEqual(store.activeTab, .filters)
 
+        emittedCommands.removeAll()
         store.selectTab(.browse)
         XCTAssertFalse(store.isFiltersDrawerOpen)
         XCTAssertEqual(store.activeTab, .browse)
-        XCTAssertEqual(emittedCommands.last, .load(MarketplaceConfig.marketplaceHomeURL))
+        XCTAssertEqual(
+            emittedCommands,
+            [.setFiltersDrawerOpen(false), .load(MarketplaceConfig.marketplaceHomeURL)]
+        )
 
-        store.setFiltersDrawerOpen(true)
+        // Tapping Saved while the filter drawer is open closes the drawer before loading Saved items.
+        store.selectTab(.filters)
         XCTAssertEqual(store.activeTab, .filters)
 
+        emittedCommands.removeAll()
         store.selectTab(.saved)
         XCTAssertFalse(store.isFiltersDrawerOpen)
         XCTAssertEqual(store.activeTab, .saved)
-        XCTAssertEqual(emittedCommands.last, .load(MarketplaceConfig.marketplaceSavedURL))
+        XCTAssertEqual(
+            emittedCommands,
+            [.setFiltersDrawerOpen(false), .load(MarketplaceConfig.marketplaceSavedURL)]
+        )
 
         // Explicit reload emits .reload command.
         store.reload()
@@ -365,6 +389,135 @@ final class MarketplaceAppControllerTests: XCTestCase {
         XCTAssertEqual(actionPolicy, .cancel)
         XCTAssertFalse(refreshControl.isRefreshing)
         XCTAssertEqual(spyRefreshControl.endRefreshingCount, 4)
+
+        coordinator.detach()
+    }
+
+    // MARK: - Filter Drawer Synchronization (Ticket #7)
+
+    func testFilterDrawerTabCommandsBridgeSyncAndFullReloadReset() {
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(config: config)
+        let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        var evaluatedScripts: [String] = []
+        let coordinator = MarketplaceWebView.Coordinator(
+            config: config,
+            store: store,
+            evaluateJavaScript: { _, script in
+                evaluatedScripts.append(script)
+            }
+        )
+
+        coordinator.attach(to: webView)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+
+        // 1. Tapping Filters opens the drawer, highlights Filters tab, and evaluates JS open command.
+        store.selectTab(.filters)
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+        XCTAssertEqual(
+            evaluatedScripts,
+            ["window.__marketplaceRuntime && window.__marketplaceRuntime.setFiltersDrawerOpen(true);"]
+        )
+
+        // 2. Tapping Filters again toggles the drawer closed and restores Browse highlight.
+        store.selectTab(.filters)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(
+            evaluatedScripts.last,
+            "window.__marketplaceRuntime && window.__marketplaceRuntime.setFiltersDrawerOpen(false);"
+        )
+
+        // 3. Selecting a category inside the open drawer sends filtersStateChanged(false) + routeChanged.
+        evaluatedScripts.removeAll()
+        store.selectTab(.filters)
+        XCTAssertEqual(store.activeTab, .filters)
+        XCTAssertEqual(evaluatedScripts.count, 1)
+
+        let vehiclesCategoryURL = makeURL("https://www.facebook.com/marketplace/category/vehicles")
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.filtersStateChanged.rawValue,
+            body: ["isOpen": false]
+        )
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.routeChanged.rawValue,
+            body: ["url": vehiclesCategoryURL.absoluteString]
+        )
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.currentURL, vehiclesCategoryURL)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(evaluatedScripts.count, 1, "Bridge close must not echo redundant JS commands")
+
+        // 4. Opening Filters on Saved route and dismissing via dimmed backdrop restores Saved highlight.
+        let savedURL = MarketplaceConfig.marketplaceSavedURL
+        webView.simulateURLChange(to: savedURL)
+        XCTAssertEqual(store.activeTab, .saved)
+
+        store.selectTab(.filters)
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.filtersStateChanged.rawValue,
+            body: ["isOpen": false]
+        )
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .saved)
+
+        // 5. Tapping Browse while drawer is open closes drawer via JS and loads Marketplace home feed.
+        evaluatedScripts.removeAll()
+        let loadCountBeforeBrowse = webView.loadedRequests.count
+        store.selectTab(.filters)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        store.selectTab(.browse)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(
+            evaluatedScripts,
+            [
+                "window.__marketplaceRuntime && window.__marketplaceRuntime.setFiltersDrawerOpen(true);",
+                "window.__marketplaceRuntime && window.__marketplaceRuntime.setFiltersDrawerOpen(false);",
+            ]
+        )
+        XCTAssertEqual(webView.loadedRequests.count, loadCountBeforeBrowse + 1)
+        XCTAssertEqual(webView.loadedRequests.last?.url, MarketplaceConfig.marketplaceHomeURL)
+
+        // 6. Tapping Saved while drawer is open closes drawer via JS and loads Saved route.
+        evaluatedScripts.removeAll()
+        let loadCountBeforeSaved = webView.loadedRequests.count
+        store.selectTab(.filters)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        store.selectTab(.saved)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .saved)
+        XCTAssertEqual(
+            evaluatedScripts.last,
+            "window.__marketplaceRuntime && window.__marketplaceRuntime.setFiltersDrawerOpen(false);"
+        )
+        XCTAssertEqual(webView.loadedRequests.count, loadCountBeforeSaved + 1)
+        XCTAssertEqual(webView.loadedRequests.last?.url, MarketplaceConfig.marketplaceSavedURL)
+
+        // 7. Full page load completion resets open drawer state cleanly so stale highlight never sticks.
+        webView.setStubbedURLWithoutKVO(MarketplaceConfig.marketplaceSavedURL)
+        store.selectTab(.filters)
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+
+        coordinator.webView(webView, didFinish: nil)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .saved)
+
+        // 8. Explicit toggleFiltersDrawer command evaluates toggleFiltersDrawer() cleanly.
+        evaluatedScripts.removeAll()
+        coordinator.execute(.toggleFiltersDrawer)
+        XCTAssertEqual(
+            evaluatedScripts,
+            ["window.__marketplaceRuntime && window.__marketplaceRuntime.toggleFiltersDrawer();"]
+        )
 
         coordinator.detach()
     }

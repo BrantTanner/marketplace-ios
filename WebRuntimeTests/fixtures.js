@@ -304,9 +304,130 @@ const MARKETPLACE_LISTING_DETAIL_HTML = `<!DOCTYPE html>
 </html>
 `;
 
+const MARKETPLACE_FILTER_SIDEBAR_HTML = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1280" />
+    <title>Facebook Marketplace — Browse & Filters</title>
+    <style>
+      .fb-desktop-shell { display: flex; min-width: 1280px; }
+      .fb-desktop-sidebar { width: 360px; min-width: 360px; position: static; }
+      .fb-desktop-main { flex: 1; min-width: 900px; }
+      .fb-desktop-grid { display: flex; flex-wrap: wrap; }
+      .fb-desktop-card { width: 260px; }
+    </style>
+  </head>
+  <body>
+    <header role="banner" data-pagelet="TopNav" id="top-nav">
+      <nav role="navigation" aria-label="Facebook" id="fb-global-nav">
+        <a href="/">Home</a>
+        <a href="/marketplace/">Marketplace</a>
+      </nav>
+    </header>
+
+    <div id="desktop-shell" class="fb-desktop-shell">
+      <aside
+        id="marketplace-filter-sidebar"
+        role="navigation"
+        aria-label="Marketplace navigation and filters"
+        class="fb-desktop-sidebar"
+      >
+        <h1 id="sidebar-heading">Marketplace</h1>
+
+        <div role="search" id="sidebar-search-box">
+          <input
+            id="sidebar-search-input"
+            type="search"
+            aria-label="Search Marketplace"
+            placeholder="Search Marketplace"
+          />
+          <button id="sidebar-clear-search" type="button" aria-label="Clear search">Clear</button>
+        </div>
+
+        <div id="sidebar-primary-links">
+          <a id="sidebar-browse-all" href="/marketplace/">Browse all</a>
+          <a id="sidebar-saved-link" href="/marketplace/you/saved">Saved</a>
+          <a id="sidebar-create-selling" href="/marketplace/create">Create new listing</a>
+        </div>
+
+        <section id="sidebar-filters-section" aria-label="Filters">
+          <h2>Filters</h2>
+          <button
+            id="sidebar-location-btn"
+            type="button"
+            aria-label="Location: Austin, TX · Within 40 miles"
+          >
+            Austin, TX · Within 40 miles
+          </button>
+          <div id="sidebar-price-filters">
+            <label for="sidebar-min-price">Min</label>
+            <input id="sidebar-min-price" type="number" aria-label="Minimum price" placeholder="Min" />
+            <label for="sidebar-max-price">Max</label>
+            <input id="sidebar-max-price" type="number" aria-label="Maximum price" placeholder="Max" />
+          </div>
+          <select id="sidebar-sort-select" aria-label="Sort by">
+            <option value="recommended">Recommended</option>
+            <option value="price_asc">Price: Lowest first</option>
+          </select>
+          <button id="sidebar-local-pickup-toggle" type="button" aria-pressed="false">
+            Local pickup
+          </button>
+        </section>
+
+        <section id="sidebar-categories-section" aria-label="Categories">
+          <h2>Categories</h2>
+          <a id="category-vehicles" href="/marketplace/category/vehicles">
+            <span>Vehicles</span>
+          </a>
+          <a id="category-electronics" href="https://www.facebook.com/marketplace/category/electronics">
+            <span>Electronics</span>
+          </a>
+          <a id="category-furniture" href="/marketplace/category/furniture">
+            <span>Furniture</span>
+          </a>
+          <button id="category-garden-btn" type="button">Garden &amp; Outdoor</button>
+          <button id="categories-see-all" type="button" aria-expanded="false">See all categories</button>
+        </section>
+      </aside>
+
+      <main role="main" id="marketplace-feed-main" class="fb-desktop-main">
+        <div id="feed-grid" class="fb-desktop-grid">
+          <article id="grid-card-1" class="fb-desktop-card">
+            <a href="/marketplace/item/101010101/">
+              <div id="grid-media-box-1">
+                <img id="grid-img-1" src="https://scontent.xx.fbcdn.net/v/desk.jpg" alt="Standing Desk" />
+              </div>
+              <div>
+                <span id="grid-price-1">$120</span>
+                <span id="grid-title-1">Standing Desk</span>
+              </div>
+            </a>
+          </article>
+          <article id="grid-card-2" class="fb-desktop-card">
+            <a href="/marketplace/item/202020202/">
+              <div id="grid-media-box-2">
+                <img id="grid-img-2" src="https://scontent.xx.fbcdn.net/v/chair.jpg" alt="Office Chair" />
+              </div>
+              <div>
+                <span id="grid-price-2">$85</span>
+                <span id="grid-title-2">Office Chair</span>
+              </div>
+            </a>
+          </article>
+        </div>
+      </main>
+    </div>
+
+    <div id="chat-dock-mw" data-pagelet="MWChatDock">Floating MW Chat Dock</div>
+  </body>
+</html>
+`;
+
 module.exports = {
   MARKETPLACE_BROWSE_HTML,
   MARKETPLACE_FEED_GRID_HTML,
   MARKETPLACE_LISTING_DETAIL_HTML,
+  MARKETPLACE_FILTER_SIDEBAR_HTML,
   AUTH_AND_CONSENT_HTML,
 };
