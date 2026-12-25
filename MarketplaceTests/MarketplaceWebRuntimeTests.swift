@@ -63,11 +63,43 @@ final class MarketplaceWebRuntimeTests: XCTestCase {
         XCTAssertTrue(styleScript.source.contains("data-mp-filter-backdrop"))
         XCTAssertTrue(styleScript.source.contains("/marketplace/inbox"))
         XCTAssertTrue(runtimeScript.source.contains("__marketplaceRuntime"))
+        XCTAssertTrue(runtimeScript.source.contains("layoutEnabled: true"))
         XCTAssertTrue(runtimeScript.source.contains("routeChanged"))
         XCTAssertTrue(runtimeScript.source.contains("blockedRoute"))
         XCTAssertTrue(runtimeScript.source.contains("filtersStateChanged"))
         XCTAssertTrue(runtimeScript.source.contains("setFiltersDrawerOpen"))
         XCTAssertTrue(runtimeScript.source.contains("openMessenger"))
+    }
+
+    func testWebRuntimeInjectorHonorsInitialLayoutEnabledFalseAndReplacesUserScripts() {
+        let injector = WebRuntimeInjector(bundle: .main)
+        let disabledScripts = injector.makeUserScripts(initialLayoutEnabled: false)
+
+        XCTAssertEqual(disabledScripts.count, 2)
+        for script in disabledScripts {
+            XCTAssertEqual(script.injectionTime, .atDocumentStart)
+            XCTAssertTrue(script.isForMainFrameOnly)
+        }
+
+        let runtimeSource = disabledScripts[1].source
+        XCTAssertTrue(runtimeSource.contains("__marketplaceRuntimeConfig"))
+        XCTAssertTrue(runtimeSource.contains("layoutEnabled: false"))
+        XCTAssertTrue(runtimeSource.contains("initMarketplaceWebRuntime"))
+
+        let config = MarketplaceConfig()
+        let disabledWebViewConfig = config.makeWebViewConfiguration(
+            webRuntimeInjector: injector,
+            initialLayoutEnabled: false
+        )
+        let controller = disabledWebViewConfig.userContentController
+        XCTAssertEqual(controller.userScripts.count, 2)
+        XCTAssertTrue(controller.userScripts[1].source.contains("layoutEnabled: false"))
+
+        // Replacing scripts flips future page loads back to enabled without duplicating scripts.
+        injector.replaceUserScripts(in: controller, initialLayoutEnabled: true)
+        XCTAssertEqual(controller.userScripts.count, 2)
+        XCTAssertTrue(controller.userScripts[1].source.contains("layoutEnabled: true"))
+        XCTAssertFalse(controller.userScripts[1].source.contains("layoutEnabled: false"))
     }
 
     // MARK: - Weak Script Message Handler Memory Safety

@@ -18,6 +18,16 @@ struct MarketplaceWebView: UIViewRepresentable {
         self.externalURLOpener = externalURLOpener
     }
 
+    @MainActor
+    private var effectiveUserAgent: String {
+        store?.userAgentMode.userAgentString ?? config.userAgent
+    }
+
+    @MainActor
+    private var effectiveLayoutEnabled: Bool {
+        store?.isMobileLayoutEnabled ?? true
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             config: config,
@@ -27,14 +37,18 @@ struct MarketplaceWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = config.makeWebView()
+        let webView = config.makeWebView(
+            userAgent: effectiveUserAgent,
+            initialLayoutEnabled: effectiveLayoutEnabled
+        )
         context.coordinator.attach(to: webView)
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        if uiView.customUserAgent != config.userAgent {
-            uiView.customUserAgent = config.userAgent
+        let targetUserAgent = effectiveUserAgent
+        if uiView.customUserAgent != targetUserAgent {
+            uiView.customUserAgent = targetUserAgent
         }
     }
 
@@ -52,6 +66,7 @@ struct MarketplaceWebView: UIViewRepresentable {
         let webRuntimeBridge: WebRuntimeBridge
         let store: MarketplaceAppStore?
 
+        private let webRuntimeInjector: WebRuntimeInjector
         private let refreshControlFactory: @MainActor () -> UIRefreshControl
         private let evaluateJavaScript: JavaScriptEvaluator
         private weak var webView: WKWebView?
@@ -65,12 +80,14 @@ struct MarketplaceWebView: UIViewRepresentable {
             store: MarketplaceAppStore? = nil,
             externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
             policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy(),
+            webRuntimeInjector: WebRuntimeInjector = WebRuntimeInjector(),
             refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() },
             evaluateJavaScript: @escaping JavaScriptEvaluator = { webView, script in
                 webView.evaluateJavaScript(script, completionHandler: nil)
             }
         ) {
             self.store = store
+            self.webRuntimeInjector = webRuntimeInjector
             self.refreshControlFactory = refreshControlFactory
             self.evaluateJavaScript = evaluateJavaScript
             self.navigationController = MarketplaceNavigationController(
@@ -94,12 +111,14 @@ struct MarketplaceWebView: UIViewRepresentable {
         init(
             navigationController: MarketplaceNavigationController,
             store: MarketplaceAppStore? = nil,
+            webRuntimeInjector: WebRuntimeInjector = WebRuntimeInjector(),
             refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() },
             evaluateJavaScript: @escaping JavaScriptEvaluator = { webView, script in
                 webView.evaluateJavaScript(script, completionHandler: nil)
             }
         ) {
             self.store = store
+            self.webRuntimeInjector = webRuntimeInjector
             self.refreshControlFactory = refreshControlFactory
             self.evaluateJavaScript = evaluateJavaScript
             self.navigationController = navigationController
@@ -127,6 +146,14 @@ struct MarketplaceWebView: UIViewRepresentable {
             webView.allowsBackForwardNavigationGestures = true
             webView.navigationDelegate = self
             webView.uiDelegate = self
+
+            if let store {
+                webView.customUserAgent = store.userAgentMode.userAgentString
+                webRuntimeInjector.replaceUserScripts(
+                    in: webView.configuration.userContentController,
+                    initialLayoutEnabled: store.isMobileLayoutEnabled
+                )
+            }
 
             let refreshControl = refreshControlFactory()
             refreshControl.addTarget(
@@ -210,12 +237,7 @@ struct MarketplaceWebView: UIViewRepresentable {
                 _ = webView.load(URLRequest(url: url))
 
             case .reload:
-                if webView.url != nil {
-                    _ = webView.reload()
-                } else {
-                    let fallbackURL = store?.currentURL ?? navigationController.config.initialURL
-                    _ = webView.load(URLRequest(url: fallbackURL))
-                }
+                reloadWebView(webView)
 
             case .toggleFiltersDrawer:
                 evaluateJavaScript(
@@ -229,6 +251,30 @@ struct MarketplaceWebView: UIViewRepresentable {
                     webView,
                     "window.__marketplaceRuntime && window.__marketplaceRuntime.setFiltersDrawerOpen(\(argument));"
                 )
+
+            case .setUserAgent(let userAgent):
+                webView.customUserAgent = userAgent
+                reloadWebView(webView)
+
+            case .setMobileLayoutEnabled(let isEnabled):
+                webRuntimeInjector.replaceUserScripts(
+                    in: webView.configuration.userContentController,
+                    initialLayoutEnabled: isEnabled
+                )
+                let argument = isEnabled ? "true" : "false"
+                evaluateJavaScript(
+                    webView,
+                    "window.__marketplaceRuntime && window.__marketplaceRuntime.setLayoutEnabled(\(argument));"
+                )
+            }
+        }
+
+        private func reloadWebView(_ webView: WKWebView) {
+            if webView.url != nil {
+                _ = webView.reload()
+            } else {
+                let fallbackURL = store?.currentURL ?? navigationController.config.initialURL
+                _ = webView.load(URLRequest(url: fallbackURL))
             }
         }
 

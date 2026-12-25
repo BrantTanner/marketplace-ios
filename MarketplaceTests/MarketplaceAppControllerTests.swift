@@ -596,7 +596,306 @@ final class MarketplaceAppControllerTests: XCTestCase {
         XCTAssertNil(store.toastMessage)
     }
 
+    // MARK: - Hidden Diagnostics Sheet: User-Agent, Live Reflow, URL Copy, & Session Wipe (Ticket #9)
+
+    func testDiagnosticsUserAgentSwitcherPersistsUpdatesWebViewAndReloadsImmediately() {
+        XCTAssertEqual(UserAgentMode.allCases, [.desktop, .tablet])
+        XCTAssertEqual(UserAgentMode.desktop.title, "Desktop (macOS Safari)")
+        XCTAssertEqual(UserAgentMode.tablet.title, "Tablet (iPadOS Safari)")
+        XCTAssertTrue(UserAgentMode.desktop.userAgentString.contains("Macintosh"))
+        XCTAssertTrue(UserAgentMode.tablet.userAgentString.contains("iPad"))
+        XCTAssertTrue(UserAgentMode.tablet.userAgentString.contains("Safari/"))
+
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(config: config, userDefaults: defaults)
+        var emittedCommands: [WebViewCommand] = []
+        var cancellables: Set<AnyCancellable> = []
+        store.commands
+            .sink { emittedCommands.append($0) }
+            .store(in: &cancellables)
+
+        let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(config: config, store: store)
+        coordinator.attach(to: webView)
+
+        let listingURL = makeURL("https://www.facebook.com/marketplace/item/777/")
+        webView.simulateURLChange(to: listingURL)
+
+        XCTAssertEqual(store.userAgentMode, .desktop)
+        XCTAssertEqual(webView.customUserAgent, UserAgentMode.desktop.userAgentString)
+
+        // Selecting the already-active Desktop mode does not emit redundant reload commands.
+        store.setUserAgentMode(.desktop)
+        XCTAssertTrue(emittedCommands.isEmpty)
+        XCTAssertEqual(webView.reloadCount, 0)
+
+        // Switching to Tablet persists in UserDefaults, updates customUserAgent, and reloads immediately.
+        store.setUserAgentMode(.tablet)
+        XCTAssertEqual(store.userAgentMode, .tablet)
+        XCTAssertEqual(
+            defaults.string(forKey: MarketplaceAppStore.PreferencesKey.userAgentMode),
+            UserAgentMode.tablet.rawValue
+        )
+        XCTAssertEqual(emittedCommands, [.setUserAgent(UserAgentMode.tablet.userAgentString)])
+        XCTAssertEqual(webView.customUserAgent, UserAgentMode.tablet.userAgentString)
+        XCTAssertEqual(webView.reloadCount, 1)
+
+        // A fresh store & WebView session sharing the same UserDefaults restores Tablet identity immediately.
+        let relaunchedStore = MarketplaceAppStore(config: config, userDefaults: defaults)
+        XCTAssertEqual(relaunchedStore.userAgentMode, .tablet)
+
+        let relaunchedWebView = SpyWebView(
+            frame: .zero,
+            configuration: config.makeWebViewConfiguration()
+        )
+        let relaunchedCoordinator = MarketplaceWebView.Coordinator(
+            config: config,
+            store: relaunchedStore
+        )
+        relaunchedCoordinator.attach(to: relaunchedWebView)
+        XCTAssertEqual(relaunchedWebView.customUserAgent, UserAgentMode.tablet.userAgentString)
+
+        // Switching back to Desktop persists, updates customUserAgent, and reloads immediately.
+        relaunchedWebView.simulateURLChange(to: listingURL)
+        relaunchedStore.setUserAgentMode(.desktop)
+        XCTAssertEqual(relaunchedStore.userAgentMode, .desktop)
+        XCTAssertEqual(
+            defaults.string(forKey: MarketplaceAppStore.PreferencesKey.userAgentMode),
+            UserAgentMode.desktop.rawValue
+        )
+        XCTAssertEqual(relaunchedWebView.customUserAgent, UserAgentMode.desktop.userAgentString)
+        XCTAssertEqual(relaunchedWebView.reloadCount, 1)
+
+        relaunchedCoordinator.detach()
+        coordinator.detach()
+    }
+
+    func testDiagnosticsMobileLayoutTogglePersistsLiveUpdatesWebViewAndConfiguresFutureLoads() {
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(config: config, userDefaults: defaults)
+        var emittedCommands: [WebViewCommand] = []
+        var cancellables: Set<AnyCancellable> = []
+        store.commands
+            .sink { emittedCommands.append($0) }
+            .store(in: &cancellables)
+
+        var evaluatedScripts: [String] = []
+        let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(
+            config: config,
+            store: store,
+            evaluateJavaScript: { _, script in
+                evaluatedScripts.append(script)
+            }
+        )
+        coordinator.attach(to: webView)
+        webView.simulateURLChange(to: MarketplaceConfig.marketplaceHomeURL)
+
+        XCTAssertTrue(store.isMobileLayoutEnabled)
+
+        // Open filter drawer first to confirm disabling layout also clears native filter highlight.
+        store.selectTab(.filters)
+        XCTAssertTrue(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .filters)
+        emittedCommands.removeAll()
+        evaluatedScripts.removeAll()
+
+        // Disabling custom mobile layout persists, live-toggles JS without reload, and updates injected scripts.
+        store.setMobileLayoutEnabled(false)
+        XCTAssertFalse(store.isMobileLayoutEnabled)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(
+            defaults.object(forKey: MarketplaceAppStore.PreferencesKey.isMobileLayoutEnabled) as? Bool,
+            false
+        )
+        XCTAssertEqual(emittedCommands, [.setMobileLayoutEnabled(false)])
+        XCTAssertEqual(
+            evaluatedScripts,
+            ["window.__marketplaceRuntime && window.__marketplaceRuntime.setLayoutEnabled(false);"]
+        )
+        XCTAssertEqual(webView.reloadCount, 0, "Live layout toggle must not require a reload")
+
+        let disabledUserScripts = webView.configuration.userContentController.userScripts
+        XCTAssertEqual(disabledUserScripts.count, 2)
+        XCTAssertTrue(disabledUserScripts[1].source.contains("layoutEnabled: false"))
+
+        // Fresh store sharing the same UserDefaults boots with custom mobile layout disabled.
+        let relaunchedStore = MarketplaceAppStore(config: config, userDefaults: defaults)
+        XCTAssertFalse(relaunchedStore.isMobileLayoutEnabled)
+
+        let relaunchedWebView = SpyWebView(
+            frame: .zero,
+            configuration: config.makeWebViewConfiguration()
+        )
+        let relaunchedCoordinator = MarketplaceWebView.Coordinator(
+            config: config,
+            store: relaunchedStore
+        )
+        relaunchedCoordinator.attach(to: relaunchedWebView)
+        XCTAssertEqual(relaunchedWebView.configuration.userContentController.userScripts.count, 2)
+        XCTAssertTrue(
+            relaunchedWebView.configuration.userContentController.userScripts[1].source
+                .contains("layoutEnabled: false")
+        )
+        relaunchedCoordinator.detach()
+
+        // Re-enabling persists, live-toggles JS without reload, and updates injected scripts back to true.
+        emittedCommands.removeAll()
+        evaluatedScripts.removeAll()
+        store.setMobileLayoutEnabled(true)
+        XCTAssertTrue(store.isMobileLayoutEnabled)
+        XCTAssertEqual(
+            defaults.object(forKey: MarketplaceAppStore.PreferencesKey.isMobileLayoutEnabled) as? Bool,
+            true
+        )
+        XCTAssertEqual(emittedCommands, [.setMobileLayoutEnabled(true)])
+        XCTAssertEqual(
+            evaluatedScripts,
+            ["window.__marketplaceRuntime && window.__marketplaceRuntime.setLayoutEnabled(true);"]
+        )
+        XCTAssertEqual(webView.reloadCount, 0)
+        XCTAssertTrue(
+            webView.configuration.userContentController.userScripts[1].source
+                .contains("layoutEnabled: true")
+        )
+
+        coordinator.detach()
+    }
+
+    func testDiagnosticsPresentationHapticsURLInspectionCopyAndReload() async {
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let pasteboard = AppControllerPasteboardWriter()
+        let haptics = AppControllerHapticFeedback()
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(
+            config: config,
+            userDefaults: defaults,
+            pasteboardWriter: pasteboard,
+            hapticFeedback: haptics
+        )
+
+        let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(config: config, store: store)
+        coordinator.attach(to: webView)
+
+        XCTAssertFalse(store.isDiagnosticsPresented)
+        XCTAssertEqual(haptics.impactCount, 0)
+        XCTAssertEqual(store.displayCurrentURL, MarketplaceConfig.marketplaceHomeURL.absoluteString)
+
+        // Updating route updates the URL displayed in Diagnostics accurately.
+        let listingURL = makeURL("https://www.facebook.com/marketplace/item/424242/?ref=browse")
+        webView.simulateURLChange(to: listingURL)
+        XCTAssertEqual(store.displayCurrentURL, listingURL.absoluteString)
+
+        // Presenting Diagnostics triggers haptic feedback and opens the sheet without navigating away.
+        let loadCountBeforeLongPress = webView.loadedRequests.count
+        store.presentDiagnostics()
+        XCTAssertTrue(store.isDiagnosticsPresented)
+        XCTAssertEqual(haptics.impactCount, 1)
+        XCTAssertEqual(webView.loadedRequests.count, loadCountBeforeLongPress)
+        XCTAssertEqual(store.displayCurrentURL, listingURL.absoluteString)
+
+        // Copying URL writes exact URL to pasteboard and provides confirmation feedback.
+        store.copyCurrentURL(feedbackDuration: 0.06)
+        XCTAssertEqual(pasteboard.copiedStrings, [listingURL.absoluteString])
+        XCTAssertTrue(store.didCopyCurrentURL)
+        XCTAssertEqual(store.toastMessage, MarketplaceConfig.copiedURLToastMessage)
+
+        try? await Task.sleep(nanoseconds: 130_000_000)
+        XCTAssertFalse(store.didCopyCurrentURL)
+
+        // Manual reload action inside Diagnostics reloads the current page.
+        store.reload()
+        XCTAssertEqual(webView.reloadCount, 1)
+
+        // Dismissing Diagnostics resets presentation and transient sheet state cleanly.
+        store.copyCurrentURL(feedbackDuration: 5.0)
+        XCTAssertTrue(store.didCopyCurrentURL)
+        store.dismissDiagnostics()
+        XCTAssertFalse(store.isDiagnosticsPresented)
+        XCTAssertFalse(store.didCopyCurrentURL)
+        XCTAssertFalse(store.isClearSessionConfirmationPresented)
+
+        coordinator.detach()
+    }
+
+    func testDiagnosticsClearCookiesAndSignOutRequiresConfirmationBeforeWipingAndReloading() async {
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let websiteDataCleaner = AppControllerWebsiteDataCleaner()
+        let config = MarketplaceConfig()
+        let store = MarketplaceAppStore(
+            config: config,
+            userDefaults: defaults,
+            websiteDataCleaner: websiteDataCleaner
+        )
+
+        let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(config: config, store: store)
+        coordinator.attach(to: webView)
+
+        let savedURL = MarketplaceConfig.marketplaceSavedURL
+        webView.simulateURLChange(to: savedURL)
+        store.setFiltersDrawerOpen(true)
+        store.presentDiagnostics()
+        let requestCountBeforeSessionAction = webView.loadedRequests.count
+
+        // 1. Requesting session reset presents confirmation without wiping data or reloading.
+        store.requestClearCookiesAndSignOut()
+        XCTAssertTrue(store.isClearSessionConfirmationPresented)
+        XCTAssertTrue(store.isDiagnosticsPresented)
+        XCTAssertEqual(websiteDataCleaner.clearCount, 0)
+        XCTAssertEqual(webView.loadedRequests.count, requestCountBeforeSessionAction)
+
+        // 2. Cancelling confirmation aborts without wiping data or dismissing Diagnostics.
+        store.cancelClearCookiesAndSignOut()
+        XCTAssertFalse(store.isClearSessionConfirmationPresented)
+        XCTAssertTrue(store.isDiagnosticsPresented)
+        XCTAssertEqual(websiteDataCleaner.clearCount, 0)
+        XCTAssertEqual(store.currentURL, savedURL)
+        XCTAssertEqual(webView.loadedRequests.count, requestCountBeforeSessionAction)
+
+        // 3. Confirming wipes website data, closes drawer, dismisses Diagnostics, reloads Marketplace home, and toasts.
+        store.requestClearCookiesAndSignOut()
+        XCTAssertTrue(store.isClearSessionConfirmationPresented)
+
+        await store.confirmClearCookiesAndSignOut()
+
+        XCTAssertEqual(websiteDataCleaner.clearCount, 1)
+        XCTAssertFalse(store.isClearSessionConfirmationPresented)
+        XCTAssertFalse(store.isClearingSession)
+        XCTAssertFalse(store.isDiagnosticsPresented)
+        XCTAssertFalse(store.isFiltersDrawerOpen)
+        XCTAssertEqual(store.currentURL, MarketplaceConfig.marketplaceHomeURL)
+        XCTAssertEqual(store.activeTab, .browse)
+        XCTAssertEqual(webView.loadedRequests.count, requestCountBeforeSessionAction + 1)
+        XCTAssertEqual(webView.loadedRequests.last?.url, MarketplaceConfig.marketplaceHomeURL)
+        XCTAssertEqual(store.toastMessage, MarketplaceConfig.cookiesClearedToastMessage)
+
+        coordinator.detach()
+    }
+
     // MARK: - Helpers
+
+    private func makeIsolatedUserDefaults() -> (UserDefaults, String) {
+        let suiteName = "com.personal.marketplace.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults suite: \(suiteName)")
+            return (.standard, suiteName)
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        return (defaults, suiteName)
+    }
 
     private func makeURL(_ string: String) -> URL {
         guard let url = URL(string: string) else {
@@ -701,5 +1000,29 @@ private final class AppControllerExternalURLOpener: ExternalURLOpening {
 
     @MainActor func reset() {
         openedURLs.removeAll()
+    }
+}
+
+private final class AppControllerPasteboardWriter: PasteboardWriting {
+    @MainActor private(set) var copiedStrings: [String] = []
+
+    @MainActor func copy(_ string: String) {
+        copiedStrings.append(string)
+    }
+}
+
+private final class AppControllerWebsiteDataCleaner: WebsiteDataClearing {
+    @MainActor private(set) var clearCount: Int = 0
+
+    @MainActor func clearAllWebsiteData() async {
+        clearCount += 1
+    }
+}
+
+private final class AppControllerHapticFeedback: HapticFeedbackGenerating {
+    @MainActor private(set) var impactCount: Int = 0
+
+    @MainActor func impactOccurred() {
+        impactCount += 1
     }
 }

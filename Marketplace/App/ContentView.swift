@@ -56,6 +56,9 @@ struct ContentView: View {
                 activeTab: store.activeTab,
                 onSelectTab: { tab in
                     store.selectTab(tab)
+                },
+                onBrowseLongPress: {
+                    store.presentDiagnostics()
                 }
             )
         }
@@ -63,5 +66,13 @@ struct ContentView: View {
             Color(uiColor: .systemBackground)
                 .ignoresSafeArea()
         )
+        .sheet(
+            isPresented: $store.isDiagnosticsPresented,
+            onDismiss: {
+                store.handleDiagnosticsDismissed()
+            }
+        ) {
+            DiagnosticsSheet(store: store)
+        }
     }
 }

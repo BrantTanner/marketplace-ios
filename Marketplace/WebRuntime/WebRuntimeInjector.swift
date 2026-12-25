@@ -87,8 +87,26 @@ struct WebRuntimeInjector {
         """
     }
 
+    static func makeRuntimeInjectionSource(
+        script: String,
+        initialLayoutEnabled: Bool = true
+    ) -> String {
+        let layoutEnabledLiteral = initialLayoutEnabled ? "true" : "false"
+        return """
+        (function configureMarketplaceRuntime() {
+          "use strict";
+          window.__marketplaceRuntimeConfig = Object.assign(
+            {},
+            window.__marketplaceRuntimeConfig || {},
+            { layoutEnabled: \(layoutEnabledLiteral) }
+          );
+        })();
+        \(script)
+        """
+    }
+
     @MainActor
-    func makeUserScripts() -> [WKUserScript] {
+    func makeUserScripts(initialLayoutEnabled: Bool = true) -> [WKUserScript] {
         guard let assets = loadAssets() else {
             return []
         }
@@ -99,7 +117,10 @@ struct WebRuntimeInjector {
             forMainFrameOnly: true
         )
         let runtimeScript = WKUserScript(
-            source: assets.script,
+            source: Self.makeRuntimeInjectionSource(
+                script: assets.script,
+                initialLayoutEnabled: initialLayoutEnabled
+            ),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
@@ -108,8 +129,26 @@ struct WebRuntimeInjector {
     }
 
     @MainActor
-    func inject(into userContentController: WKUserContentController) {
-        for userScript in makeUserScripts() {
+    func inject(
+        into userContentController: WKUserContentController,
+        initialLayoutEnabled: Bool = true
+    ) {
+        for userScript in makeUserScripts(initialLayoutEnabled: initialLayoutEnabled) {
+            userContentController.addUserScript(userScript)
+        }
+    }
+
+    @MainActor
+    func replaceUserScripts(
+        in userContentController: WKUserContentController,
+        initialLayoutEnabled: Bool = true
+    ) {
+        let userScripts = makeUserScripts(initialLayoutEnabled: initialLayoutEnabled)
+        guard !userScripts.isEmpty else {
+            return
+        }
+        userContentController.removeAllUserScripts()
+        for userScript in userScripts {
             userContentController.addUserScript(userScript)
         }
     }

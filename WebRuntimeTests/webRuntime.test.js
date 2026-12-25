@@ -1827,3 +1827,179 @@ test("pending quick-message handoff timer is cancelled on navigation away from l
     destroyEnv.cleanup();
   }
 });
+
+// ============================================================================
+// 13. Diagnostics Live Mobile Reflow Escape Hatch (Ticket #9)
+// ============================================================================
+
+test("live toggling setLayoutEnabled(false -> true) cleanly disables and restores browse grid, detail split pane, and open filter drawer", () => {
+  // 1. Browse feed grid: disabling removes mp-layout-active, restores viewport, clears grid/card tags; re-enabling restores them.
+  const browseEnv = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FEED_GRID_HTML,
+  });
+  try {
+    const { window, document } = browseEnv;
+    const grid = document.getElementById("feed-grid");
+    const card1 = document.getElementById("grid-card-1");
+    const viewportMeta = document.querySelector('meta[name="viewport"]');
+
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), true);
+    assert.equal(grid.getAttribute("data-mp-browse-grid"), "true");
+    assert.equal(card1.getAttribute("data-mp-listing-card"), "true");
+    assert.equal(window.getComputedStyle(grid).display, "grid");
+    assert.equal(viewportMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+
+    // Disable live via Diagnostics escape hatch.
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+    assert.equal(window.__marketplaceRuntime.isLayoutEnabled(), false);
+    assert.equal(window.__marketplaceRuntime.isLayoutActive(), false);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.equal(viewportMeta.getAttribute("content"), "width=1024");
+    assert.equal(grid.hasAttribute("data-mp-browse-grid"), false);
+    assert.equal(card1.hasAttribute("data-mp-listing-card"), false);
+    assert.equal(document.querySelectorAll("[data-mp-browse-grid], [data-mp-listing-card], [data-mp-listing-price], [data-mp-listing-title], [data-mp-flow-container]").length, 0);
+    assert.equal(window.getComputedStyle(grid).display, "flex");
+
+    // Re-enable live without reload.
+    window.__marketplaceRuntime.setLayoutEnabled(true);
+    assert.equal(window.__marketplaceRuntime.isLayoutEnabled(), true);
+    assert.equal(window.__marketplaceRuntime.isLayoutActive(), true);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), true);
+    assert.equal(viewportMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+    assert.equal(grid.getAttribute("data-mp-browse-grid"), "true");
+    assert.equal(card1.getAttribute("data-mp-listing-card"), "true");
+    assert.equal(window.getComputedStyle(grid).display, "grid");
+  } finally {
+    browseEnv.cleanup();
+  }
+
+  // 2. Listing detail split pane: disabling clears detail stack tags & restores desktop flex-row; re-enabling re-stacks.
+  const detailEnv = createRuntimeEnv({
+    url: "https://www.facebook.com/marketplace/item/555555555/",
+    html: MARKETPLACE_LISTING_DETAIL_HTML,
+  });
+  try {
+    const { window, document } = detailEnv;
+    const split = document.getElementById("detail-split-container");
+    const mediaPane = document.getElementById("detail-media-pane");
+    const infoPane = document.getElementById("detail-info-pane");
+    const viewportMeta = document.querySelector('meta[name="viewport"]');
+
+    assert.equal(split.getAttribute("data-mp-detail-layout"), "true");
+    assert.equal(mediaPane.getAttribute("data-mp-detail-media"), "true");
+    assert.equal(infoPane.getAttribute("data-mp-detail-info"), "true");
+    assert.equal(window.getComputedStyle(split).flexDirection, "column");
+    assert.equal(viewportMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.equal(viewportMeta.getAttribute("content"), "width=1280");
+    assert.equal(split.hasAttribute("data-mp-detail-layout"), false);
+    assert.equal(mediaPane.hasAttribute("data-mp-detail-media"), false);
+    assert.equal(infoPane.hasAttribute("data-mp-detail-info"), false);
+    assert.equal(window.getComputedStyle(split).flexDirection, "row");
+    assert.equal(isHidden(window, document.getElementById("top-nav")), false);
+
+    window.__marketplaceRuntime.setLayoutEnabled(true);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), true);
+    assert.equal(viewportMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+    assert.equal(split.getAttribute("data-mp-detail-layout"), "true");
+    assert.equal(mediaPane.getAttribute("data-mp-detail-media"), "true");
+    assert.equal(infoPane.getAttribute("data-mp-detail-info"), "true");
+    assert.equal(window.getComputedStyle(split).flexDirection, "column");
+    assert.equal(isHidden(window, document.getElementById("top-nav")), true);
+  } finally {
+    detailEnv.cleanup();
+  }
+
+  // 3. Open filter drawer: disabling closes drawer, emits filtersStateChanged(false), removes backdrop & sidebar tag; re-enabling restores drawer.
+  const filterEnv = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FILTER_SIDEBAR_HTML,
+  });
+  try {
+    const { window, document, messages, clearRecordedEvents } = filterEnv;
+    const sidebar = document.getElementById("marketplace-filter-sidebar");
+
+    window.__marketplaceRuntime.setFiltersDrawerOpen(true);
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), true);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), true);
+    assert.equal(sidebar.getAttribute("data-mp-filter-sidebar"), "true");
+    assert.ok(document.querySelector('[data-mp-filter-backdrop="true"]'));
+
+    clearRecordedEvents();
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), false);
+    assert.equal(document.documentElement.hasAttribute("data-mp-filters-open"), false);
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.equal(sidebar.hasAttribute("data-mp-filter-sidebar"), false);
+    assert.equal(document.querySelector('[data-mp-filter-backdrop="true"]'), null);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // Attempting to open filter drawer while layout is disabled stays closed and notifies native.
+    clearRecordedEvents();
+    assert.equal(window.__marketplaceRuntime.setFiltersDrawerOpen(true), false);
+    assert.equal(window.__marketplaceRuntime.isFiltersDrawerOpen(), false);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: false }]);
+
+    // Re-enabling restores sidebar tagging and slide-over drawer behavior.
+    clearRecordedEvents();
+    window.__marketplaceRuntime.setLayoutEnabled(true);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), true);
+    assert.equal(sidebar.getAttribute("data-mp-filter-sidebar"), "true");
+    assert.ok(document.querySelector('[data-mp-filter-backdrop="true"]'));
+
+    assert.equal(window.__marketplaceRuntime.setFiltersDrawerOpen(true), true);
+    assert.equal(document.documentElement.classList.contains("mp-filters-open"), true);
+    assert.deepEqual(messages.filtersStateChanged, [{ isOpen: true }]);
+  } finally {
+    filterEnv.cleanup();
+  }
+});
+
+test("booting with layoutEnabled=false keeps mp-layout-active inactive and desktop markup untouched until live-enabled", () => {
+  const env = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FILTER_SIDEBAR_HTML,
+    layoutEnabled: false,
+  });
+
+  try {
+    const { window, document, messages, redirects, clearRecordedEvents } = env;
+    const sidebar = document.getElementById("marketplace-filter-sidebar");
+    const viewportMeta = document.querySelector('meta[name="viewport"]');
+
+    // Desktop markup, top nav, sidebar, and desktop viewport remain completely untouched on boot.
+    assert.equal(window.__marketplaceRuntime.isLayoutEnabled(), false);
+    assert.equal(window.__marketplaceRuntime.isLayoutActive(), false);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.equal(document.documentElement.hasAttribute("data-mp-filters-open"), false);
+    assert.equal(viewportMeta.getAttribute("content"), "width=1280");
+    assert.equal(isHidden(window, document.getElementById("top-nav")), false);
+    assert.equal(sidebar.hasAttribute("data-mp-filter-sidebar"), false);
+    assert.equal(document.querySelector('[data-mp-filter-backdrop="true"]'), null);
+    assert.equal(document.querySelectorAll("[data-mp-browse-grid], [data-mp-listing-card]").length, 0);
+
+    // Distraction-free SPA route guardrails still block disallowed routes while layout reflow is off.
+    clearRecordedEvents();
+    window.history.pushState({}, "", "/groups/123456/");
+    assert.equal(messages.blockedRoute.length, 1);
+    assert.deepEqual(redirects, [MARKETPLACE_HOME_URL]);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+
+    // Live-enabling via setLayoutEnabled(true) immediately applies mobile reflow and semantic tags.
+    window.__marketplaceRuntime.setLayoutEnabled(true);
+    assert.equal(window.__marketplaceRuntime.isLayoutEnabled(), true);
+    assert.equal(window.__marketplaceRuntime.isLayoutActive(), true);
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), true);
+    assert.equal(viewportMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+    assert.equal(isHidden(window, document.getElementById("top-nav")), true);
+    assert.equal(sidebar.getAttribute("data-mp-filter-sidebar"), "true");
+    assert.ok(document.querySelector('[data-mp-filter-backdrop="true"]'));
+  } finally {
+    env.cleanup();
+  }
+});
