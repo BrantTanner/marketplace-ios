@@ -293,12 +293,18 @@ final class MarketplaceAppControllerTests: XCTestCase {
         let config = MarketplaceConfig()
         let store = MarketplaceAppStore(config: config)
         let webView = SpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
-        let coordinator = MarketplaceWebView.Coordinator(config: config, store: store)
+        let spyRefreshControl = SpyRefreshControl()
+        let coordinator = MarketplaceWebView.Coordinator(
+            config: config,
+            store: store,
+            refreshControlFactory: { spyRefreshControl }
+        )
 
         coordinator.attach(to: webView)
         webView.simulateURLChange(to: MarketplaceConfig.marketplaceHomeURL)
 
         let refreshControl = try XCTUnwrap(webView.scrollView.refreshControl)
+        XCTAssertTrue(refreshControl === spyRefreshControl)
 
         // 1. Pull-to-refresh triggers reload and finishes cleanly on didFinish.
         refreshControl.beginRefreshing()
@@ -309,11 +315,13 @@ final class MarketplaceAppControllerTests: XCTestCase {
         coordinator.webView(webView, didStartProvisionalNavigation: nil)
         coordinator.webView(webView, didFinish: nil)
         XCTAssertFalse(refreshControl.isRefreshing)
+        XCTAssertEqual(spyRefreshControl.endRefreshingCount, 1)
         XCTAssertFalse(store.isLoading)
         XCTAssertFalse(store.shouldShowLoadingProgress)
 
         // 2. Pull-to-refresh ends cleanly and resets loading on didFail.
         refreshControl.beginRefreshing()
+        XCTAssertTrue(refreshControl.isRefreshing)
         refreshControl.sendActions(for: .valueChanged)
         XCTAssertEqual(webView.reloadCount, 2)
 
@@ -321,12 +329,14 @@ final class MarketplaceAppControllerTests: XCTestCase {
         store.updateLoadingProgress(0.45)
         coordinator.webView(webView, didFail: nil, withError: URLError(.notConnectedToInternet))
         XCTAssertFalse(refreshControl.isRefreshing)
+        XCTAssertEqual(spyRefreshControl.endRefreshingCount, 2)
         XCTAssertFalse(store.isLoading)
         XCTAssertEqual(store.loadingProgress, 0.0, accuracy: 0.0001)
         XCTAssertFalse(store.shouldShowLoadingProgress)
 
         // 3. Pull-to-refresh ends cleanly and resets loading on didFailProvisionalNavigation.
         refreshControl.beginRefreshing()
+        XCTAssertTrue(refreshControl.isRefreshing)
         refreshControl.sendActions(for: .valueChanged)
         XCTAssertEqual(webView.reloadCount, 3)
 
@@ -337,6 +347,7 @@ final class MarketplaceAppControllerTests: XCTestCase {
             withError: URLError(.timedOut)
         )
         XCTAssertFalse(refreshControl.isRefreshing)
+        XCTAssertEqual(spyRefreshControl.endRefreshingCount, 3)
         XCTAssertFalse(store.isLoading)
         XCTAssertFalse(store.shouldShowLoadingProgress)
 
@@ -353,6 +364,7 @@ final class MarketplaceAppControllerTests: XCTestCase {
         )
         XCTAssertEqual(actionPolicy, .cancel)
         XCTAssertFalse(refreshControl.isRefreshing)
+        XCTAssertEqual(spyRefreshControl.endRefreshingCount, 4)
 
         coordinator.detach()
     }
@@ -427,5 +439,25 @@ private final class SpyWebView: WKWebView {
         hasStubbedIsLoading = true
         stubbedIsLoading = loading
         didChangeValue(forKey: #keyPath(WKWebView.isLoading))
+    }
+}
+
+private final class SpyRefreshControl: UIRefreshControl {
+    private var refreshingState = false
+    private(set) var beginRefreshingCount = 0
+    private(set) var endRefreshingCount = 0
+
+    override var isRefreshing: Bool {
+        refreshingState
+    }
+
+    override func beginRefreshing() {
+        beginRefreshingCount += 1
+        refreshingState = true
+    }
+
+    override func endRefreshing() {
+        endRefreshingCount += 1
+        refreshingState = false
     }
 }

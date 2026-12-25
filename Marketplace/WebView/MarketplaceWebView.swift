@@ -49,6 +49,7 @@ struct MarketplaceWebView: UIViewRepresentable {
         let navigationController: MarketplaceNavigationController
         let store: MarketplaceAppStore?
 
+        private let refreshControlFactory: @MainActor () -> UIRefreshControl
         private weak var webView: WKWebView?
         private weak var refreshControl: UIRefreshControl?
         private var commandCancellable: AnyCancellable?
@@ -59,9 +60,11 @@ struct MarketplaceWebView: UIViewRepresentable {
             config: MarketplaceConfig,
             store: MarketplaceAppStore? = nil,
             externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
-            policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy()
+            policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy(),
+            refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() }
         ) {
             self.store = store
+            self.refreshControlFactory = refreshControlFactory
             self.navigationController = MarketplaceNavigationController(
                 config: config,
                 policy: policy,
@@ -75,9 +78,11 @@ struct MarketplaceWebView: UIViewRepresentable {
 
         init(
             navigationController: MarketplaceNavigationController,
-            store: MarketplaceAppStore? = nil
+            store: MarketplaceAppStore? = nil,
+            refreshControlFactory: @escaping @MainActor () -> UIRefreshControl = { UIRefreshControl() }
         ) {
             self.store = store
+            self.refreshControlFactory = refreshControlFactory
             self.navigationController = navigationController
             if let store {
                 self.navigationController.onAllowedURLChange = { [weak store] url in
@@ -95,7 +100,7 @@ struct MarketplaceWebView: UIViewRepresentable {
             webView.navigationDelegate = self
             webView.uiDelegate = self
 
-            let refreshControl = UIRefreshControl()
+            let refreshControl = refreshControlFactory()
             refreshControl.addTarget(
                 self,
                 action: #selector(handlePullToRefresh(_:)),
