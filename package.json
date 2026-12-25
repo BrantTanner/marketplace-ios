@@ -1,0 +1,12 @@
+{
+  "name": "marketplace-ios-web-runtime-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless JavaScript DOM test suite for Marketplace iOS bundled web runtime",
+  "scripts": {
+    "test": "node --test \"WebRuntimeTests/**/*.test.js\""
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.1"
+  }
+}

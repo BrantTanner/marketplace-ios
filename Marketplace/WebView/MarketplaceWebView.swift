@@ -47,6 +47,7 @@ struct MarketplaceWebView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let navigationController: MarketplaceNavigationController
+        let webRuntimeBridge: WebRuntimeBridge
         let store: MarketplaceAppStore?
 
         private let refreshControlFactory: @MainActor () -> UIRefreshControl
@@ -73,7 +74,11 @@ struct MarketplaceWebView: UIViewRepresentable {
                     store?.updateCurrentURL(url)
                 }
             )
+            self.webRuntimeBridge = WebRuntimeBridge()
             super.init()
+            self.webRuntimeBridge.onMessage = { [weak self] message in
+                self?.handleWebRuntimeMessage(message)
+            }
         }
 
         init(
@@ -84,12 +89,16 @@ struct MarketplaceWebView: UIViewRepresentable {
             self.store = store
             self.refreshControlFactory = refreshControlFactory
             self.navigationController = navigationController
+            self.webRuntimeBridge = WebRuntimeBridge()
             if let store {
                 self.navigationController.onAllowedURLChange = { [weak store] url in
                     store?.updateCurrentURL(url)
                 }
             }
             super.init()
+            self.webRuntimeBridge.onMessage = { [weak self] message in
+                self?.handleWebRuntimeMessage(message)
+            }
         }
 
         func attach(to webView: WKWebView) {
@@ -113,12 +122,14 @@ struct MarketplaceWebView: UIViewRepresentable {
                 self?.execute(command)
             }
 
+            webRuntimeBridge.attach(to: webView.configuration.userContentController)
             navigationController.observeURLChanges(in: webView)
             observeLoadingState(in: webView)
             navigationController.loadInitialRequestIfNeeded(in: webView)
         }
 
         func detach() {
+            webRuntimeBridge.detach()
             navigationController.stopObservingURLChanges()
 
             progressObservation?.invalidate()
@@ -149,6 +160,18 @@ struct MarketplaceWebView: UIViewRepresentable {
 
         func loadInitialRequestIfNeeded(in webView: WKWebView) {
             navigationController.loadInitialRequestIfNeeded(in: webView)
+        }
+
+        func handleWebRuntimeMessage(_ message: WebRuntimeMessage) {
+            guard let webView else { return }
+
+            switch message {
+            case .routeChanged(let url):
+                navigationController.handleObservedURLChange(url, in: webView)
+
+            case .blockedRoute(let url, _):
+                navigationController.handleBlockedRoute(url, in: webView)
+            }
         }
 
         func execute(_ command: WebViewCommand) {

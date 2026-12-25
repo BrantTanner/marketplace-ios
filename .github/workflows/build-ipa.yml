@@ -22,6 +22,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Run Web Runtime JavaScript DOM tests
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+
       - name: Verify Xcode and install XcodeGen
         run: |
           set -euo pipefail

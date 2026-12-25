@@ -20,13 +20,16 @@ struct MarketplaceConfig: Equatable, Sendable {
     }
 
     @MainActor
-    func makeWebViewConfiguration() -> WKWebViewConfiguration {
+    func makeWebViewConfiguration(
+        webRuntimeInjector: WebRuntimeInjector = WebRuntimeInjector()
+    ) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        webRuntimeInjector.inject(into: configuration.userContentController)
         return configuration
     }
 

@@ -24,6 +24,10 @@ targets:
       - path: Marketplace
         excludes:
           - Info.plist
+          - Resources/WebRuntime
+          - Resources/WebRuntime/**
+      - path: Marketplace/Resources/WebRuntime
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.marketplace

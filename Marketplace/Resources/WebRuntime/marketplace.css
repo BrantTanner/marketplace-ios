@@ -1,0 +1,147 @@
+/*
+ * Bundled Marketplace iOS Web Runtime Stylesheet (Ticket #5)
+ *
+ * All hiding rules are strictly scoped under `html.mp-layout-active`, which is
+ * omitted/removed automatically on authentication, 2FA, security checkpoint,
+ * and cookie-consent paths (and toggleable via Diagnostics).
+ *
+ * Uses resilient semantic attributes (`role`, `aria-label`, `href`, `data-pagelet`)
+ * rather than obfuscated Facebook CSS class names.
+ */
+
+/* ==========================================================================
+ * 1. Global Facebook Top Navigation Bar
+ *    (Home, Video, Groups, Gaming, Notifications, Profile menu)
+ * ========================================================================== */
+
+html.mp-layout-active [role="banner"],
+html.mp-layout-active [data-pagelet="TopNav"],
+html.mp-layout-active [data-pagelet="BlueBar"],
+html.mp-layout-active [role="navigation"][aria-label="Facebook"],
+html.mp-layout-active [role="navigation"][aria-label="Account controls and settings"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ==========================================================================
+ * 2. Floating Web Chat Docks & "New message" Popups
+ * ========================================================================== */
+
+html.mp-layout-active [data-pagelet="ChatTab"],
+html.mp-layout-active [data-pagelet="MWChatDock"],
+html.mp-layout-active [data-pagelet="ChatDock"],
+html.mp-layout-active [data-pagelet="MessengerDock"],
+html.mp-layout-active [data-pagelet="MWChatTab"],
+html.mp-layout-active [data-pagelet="ChatHeads"],
+html.mp-layout-active [aria-label="New message"],
+html.mp-layout-active [aria-label="Chat"],
+html.mp-layout-active [aria-label="Chats"],
+html.mp-layout-active [role="complementary"][aria-label*="Chat" i],
+html.mp-layout-active [role="complementary"][aria-label*="Messenger" i],
+html.mp-layout-active [role="dialog"][aria-label*="New message" i],
+html.mp-layout-active [role="dialog"][aria-label*="Chat" i],
+html.mp-layout-active [role="region"][aria-label*="Chat" i] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ==========================================================================
+ * 3. Non-Marketplace Facebook Links
+ *    (Feed, Home, Groups, Watch, Reels, Gaming, Friends, Stories,
+ *     Notifications, Regular Profiles)
+ * ========================================================================== */
+
+html.mp-layout-active a[href="/"],
+html.mp-layout-active a[href^="/?"],
+html.mp-layout-active a[href^="/home.php"],
+html.mp-layout-active a[href^="/groups"],
+html.mp-layout-active a[href^="/watch"],
+html.mp-layout-active a[href^="/reel"],
+html.mp-layout-active a[href^="/reels"],
+html.mp-layout-active a[href^="/gaming"],
+html.mp-layout-active a[href^="/friends"],
+html.mp-layout-active a[href^="/stories"],
+html.mp-layout-active a[href^="/notifications"],
+html.mp-layout-active a[href^="/profile.php"],
+html.mp-layout-active a[href="https://www.facebook.com"],
+html.mp-layout-active a[href="https://www.facebook.com/"],
+html.mp-layout-active a[href^="https://www.facebook.com/?"],
+html.mp-layout-active a[href^="https://www.facebook.com/home.php"],
+html.mp-layout-active a[href^="https://www.facebook.com/groups"],
+html.mp-layout-active a[href^="https://www.facebook.com/watch"],
+html.mp-layout-active a[href^="https://www.facebook.com/reel"],
+html.mp-layout-active a[href^="https://www.facebook.com/reels"],
+html.mp-layout-active a[href^="https://www.facebook.com/gaming"],
+html.mp-layout-active a[href^="https://www.facebook.com/friends"],
+html.mp-layout-active a[href^="https://www.facebook.com/stories"],
+html.mp-layout-active a[href^="https://www.facebook.com/notifications"],
+html.mp-layout-active a[href^="https://www.facebook.com/profile.php"],
+html.mp-layout-active a[href="https://m.facebook.com"],
+html.mp-layout-active a[href="https://m.facebook.com/"],
+html.mp-layout-active a[href^="https://m.facebook.com/?"],
+html.mp-layout-active a[href^="https://m.facebook.com/home.php"],
+html.mp-layout-active a[href^="https://m.facebook.com/groups"],
+html.mp-layout-active a[href^="https://m.facebook.com/watch"],
+html.mp-layout-active a[href^="https://m.facebook.com/reel"],
+html.mp-layout-active a[href^="https://m.facebook.com/reels"],
+html.mp-layout-active a[href^="https://m.facebook.com/gaming"],
+html.mp-layout-active a[href^="https://m.facebook.com/friends"],
+html.mp-layout-active a[href^="https://m.facebook.com/stories"],
+html.mp-layout-active a[href^="https://m.facebook.com/notifications"],
+html.mp-layout-active a[href^="https://m.facebook.com/profile.php"],
+html.mp-layout-active a[href="https://web.facebook.com"],
+html.mp-layout-active a[href="https://web.facebook.com/"],
+html.mp-layout-active a[href^="https://web.facebook.com/?"],
+html.mp-layout-active a[href^="https://web.facebook.com/home.php"],
+html.mp-layout-active a[href^="https://web.facebook.com/groups"],
+html.mp-layout-active a[href^="https://web.facebook.com/watch"],
+html.mp-layout-active a[href^="https://web.facebook.com/reel"],
+html.mp-layout-active a[href^="https://web.facebook.com/reels"],
+html.mp-layout-active a[href^="https://web.facebook.com/gaming"],
+html.mp-layout-active a[href^="https://web.facebook.com/friends"],
+html.mp-layout-active a[href^="https://web.facebook.com/stories"],
+html.mp-layout-active a[href^="https://web.facebook.com/notifications"],
+html.mp-layout-active a[href^="https://web.facebook.com/profile.php"],
+html.mp-layout-active a[href="https://facebook.com"],
+html.mp-layout-active a[href="https://facebook.com/"],
+html.mp-layout-active a[href^="https://facebook.com/?"],
+html.mp-layout-active a[href^="https://facebook.com/home.php"],
+html.mp-layout-active a[href^="https://facebook.com/groups"],
+html.mp-layout-active a[href^="https://facebook.com/watch"],
+html.mp-layout-active a[href^="https://facebook.com/reel"],
+html.mp-layout-active a[href^="https://facebook.com/reels"],
+html.mp-layout-active a[href^="https://facebook.com/gaming"],
+html.mp-layout-active a[href^="https://facebook.com/friends"],
+html.mp-layout-active a[href^="https://facebook.com/stories"],
+html.mp-layout-active a[href^="https://facebook.com/notifications"],
+html.mp-layout-active a[href^="https://facebook.com/profile.php"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ==========================================================================
+ * 4. v1 Selling-Only Links & Prompts (Buying-Only Scope)
+ * ========================================================================== */
+
+html.mp-layout-active a[href^="/marketplace/create"],
+html.mp-layout-active a[href^="/marketplace/you/selling"],
+html.mp-layout-active a[href^="https://www.facebook.com/marketplace/create"],
+html.mp-layout-active a[href^="https://www.facebook.com/marketplace/you/selling"],
+html.mp-layout-active a[href^="https://m.facebook.com/marketplace/create"],
+html.mp-layout-active a[href^="https://m.facebook.com/marketplace/you/selling"],
+html.mp-layout-active a[href^="https://web.facebook.com/marketplace/create"],
+html.mp-layout-active a[href^="https://web.facebook.com/marketplace/you/selling"],
+html.mp-layout-active a[href^="https://facebook.com/marketplace/create"],
+html.mp-layout-active a[href^="https://facebook.com/marketplace/you/selling"],
+html.mp-layout-active [aria-label="Create new listing"],
+html.mp-layout-active [aria-label*="Create new listing" i],
+html.mp-layout-active [aria-label="Seller dashboard"],
+html.mp-layout-active [data-pagelet="MarketplaceSellingPrompt"],
+html.mp-layout-active [data-pagelet="MarketplaceCreateListing"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

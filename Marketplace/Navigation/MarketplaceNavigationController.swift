@@ -178,6 +178,22 @@ final class MarketplaceNavigationController {
         }
     }
 
+    func handleBlockedRoute(_ url: URL?, in loader: WebViewRequestLoading) {
+        guard let url else { return }
+
+        switch policy.classify(url, isMainFrame: true, isUserInitiated: false) {
+        case .redirectToMarketplace:
+            guard url != config.initialURL, lastBackstopRedirectedURL != url else {
+                return
+            }
+            lastBackstopRedirectedURL = url
+            redirectToMarketplace(in: loader)
+
+        case .allow, .openExternalSafari, .openMessenger, .block:
+            break
+        }
+    }
+
     private func redirectToMarketplace(in loader: WebViewRequestLoading) {
         loader.loadRequest(URLRequest(url: config.initialURL))
     }

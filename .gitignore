@@ -21,6 +21,9 @@ build/
 .swiftpm/
 .build/
 
+# Node / Web Runtime test dependencies
+node_modules/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
