@@ -115,7 +115,9 @@ struct WebRuntimeInjector {
     }
 
     private static func jsonEncodedString(_ value: String) -> String {
-        if let data = try? JSONEncoder().encode(value),
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        if let data = try? encoder.encode(value),
            let encoded = String(data: data, encoding: .utf8)
         {
             return encoded

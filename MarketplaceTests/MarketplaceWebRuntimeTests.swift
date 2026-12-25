@@ -25,6 +25,7 @@ final class MarketplaceWebRuntimeTests: XCTestCase {
 
         XCTAssertFalse(assets.css.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         XCTAssertFalse(assets.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertTrue(assets.css.contains("/marketplace/inbox"))
 
         // Verify zero remote script/stylesheet loading inside bundled assets.
         let loweredCSS = assets.css.lowercased()
