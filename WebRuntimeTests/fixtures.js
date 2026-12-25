@@ -133,7 +133,180 @@ const AUTH_AND_CONSENT_HTML = `<!DOCTYPE html>
 </html>
 `;
 
+const MARKETPLACE_FEED_GRID_HTML = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1024" />
+    <title>Facebook Marketplace — Browse</title>
+    <style>
+      .fb-desktop-shell { display: flex; min-width: 1200px; }
+      .fb-desktop-main { min-width: 1080px; }
+      .fb-desktop-wrapper { min-width: 1080px; width: 1080px; }
+      .fb-desktop-grid { display: flex; flex-wrap: wrap; min-width: 1040px; }
+      .fb-desktop-card { width: 260px; }
+      .fb-desktop-thumb-box { width: 260px; height: 200px; }
+      .fb-spa-split { display: flex; flex-direction: row; min-width: 1000px; }
+      .fb-spa-info { width: 360px; }
+      .fb-spa-media { flex: 1; }
+    </style>
+  </head>
+  <body>
+    <header role="banner" data-pagelet="TopNav" id="top-nav">
+      <nav role="navigation" aria-label="Facebook">
+        <a href="/">Home</a>
+        <a href="/marketplace/">Marketplace</a>
+      </nav>
+    </header>
+
+    <div id="desktop-shell" class="fb-desktop-shell">
+      <aside aria-label="Marketplace navigation" id="marketplace-sidebar">
+        <a href="/marketplace/">Browse all</a>
+        <a href="/marketplace/you/saved">Saved</a>
+        <a id="sidebar-item-shortcut" href="/marketplace/item/999000111/">Recently viewed item</a>
+      </aside>
+
+      <main role="main" id="marketplace-feed-main" class="fb-desktop-main">
+        <div id="desktop-feed-wrapper" class="fb-desktop-wrapper">
+          <div id="feed-grid" class="fb-desktop-grid">
+            <article id="grid-card-1" class="fb-desktop-card">
+              <a href="/marketplace/item/101010101/">
+                <div id="grid-media-box-1" class="fb-desktop-thumb-box">
+                  <img id="grid-img-1" src="https://scontent.xx.fbcdn.net/v/desk.jpg" alt="Standing Desk" />
+                </div>
+                <div>
+                  <span id="grid-price-1">$120</span>
+                  <span id="grid-title-1">Standing Desk - Solid Oak 60 inch</span>
+                  <span id="grid-loc-1">Austin, TX</span>
+                </div>
+              </a>
+            </article>
+
+            <article id="grid-card-2" class="fb-desktop-card">
+              <a href="/marketplace/item/202020202/">
+                <div id="grid-media-box-2" class="fb-desktop-thumb-box">
+                  <img id="grid-img-2" src="https://scontent.xx.fbcdn.net/v/chair.jpg" alt="Office Chair" />
+                </div>
+                <div>
+                  <span id="grid-price-2">$85</span>
+                  <span id="grid-old-price-2">$130</span>
+                  <span id="grid-title-2">Ergonomic Mesh Office Chair</span>
+                  <span id="grid-loc-2">Round Rock, TX</span>
+                </div>
+              </a>
+            </article>
+
+            <article id="grid-card-3" class="fb-desktop-card">
+              <a href="/marketplace/item/303030303/">
+                <div id="grid-media-box-3" class="fb-desktop-thumb-box">
+                  <img id="grid-img-3" src="https://scontent.xx.fbcdn.net/v/boxes.jpg" alt="Moving Boxes" />
+                </div>
+                <div>
+                  <span id="grid-price-3">Free</span>
+                  <span id="grid-title-3">Moving Boxes (20 count)</span>
+                  <span id="grid-loc-3">Cedar Park, TX</span>
+                </div>
+              </a>
+            </article>
+
+            <article id="grid-card-4" class="fb-desktop-card">
+              <a href="/marketplace/item/404040404/">
+                <div id="grid-media-box-4" class="fb-desktop-thumb-box">
+                  <img id="grid-img-4" src="https://scontent.xx.fbcdn.net/v/bike.jpg" alt="Hybrid Bike" />
+                </div>
+              </a>
+              <div>
+                <a href="/marketplace/item/404040404/">
+                  <span id="grid-price-4">$1,250</span>
+                  <span id="grid-title-4">2021 Trek FX3 Hybrid Bike</span>
+                </a>
+                <span id="grid-loc-4">Austin, TX</span>
+              </div>
+            </article>
+
+            <div id="feed-spinner" role="progressbar">Loading more listings...</div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>
+`;
+
+const MARKETPLACE_LISTING_DETAIL_HTML = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1280" />
+    <title>Mid-Century Oak Dresser — Facebook Marketplace</title>
+    <style>
+      .fb-detail-main { min-width: 1180px; }
+      .fb-detail-outer { min-width: 1180px; width: 1180px; }
+      .fb-detail-split { display: flex; flex-direction: row; min-width: 1120px; height: 900px; overflow: hidden; }
+      .fb-detail-media { flex: 1; min-width: 680px; height: 900px; }
+      .fb-detail-info { width: 360px; min-width: 360px; height: 900px; overflow-y: auto; }
+    </style>
+  </head>
+  <body>
+    <header role="banner" data-pagelet="TopNav" id="top-nav">
+      <nav role="navigation" aria-label="Facebook">
+        <a href="/">Home</a>
+        <a href="/marketplace/">Marketplace</a>
+      </nav>
+    </header>
+
+    <main role="main" id="detail-main" class="fb-detail-main">
+      <div id="detail-outer-wrapper" class="fb-detail-outer">
+        <div id="detail-split-container" class="fb-detail-split">
+          <button type="button" id="detail-close-btn" aria-label="Close">Close</button>
+
+          <section id="detail-media-pane" class="fb-detail-media">
+            <figure>
+              <img
+                id="detail-hero-img"
+                src="https://scontent.xx.fbcdn.net/v/dresser-1.jpg"
+                alt="Mid-Century Oak Dresser"
+              />
+            </figure>
+            <button type="button" aria-label="Previous photo">Previous</button>
+            <button type="button" aria-label="Next photo">Next</button>
+          </section>
+
+          <section id="detail-info-pane" class="fb-detail-info">
+            <h1 id="detail-title">Mid-Century Oak Dresser</h1>
+            <div id="detail-price">$275</div>
+            <p id="detail-description">
+              Solid oak 6-drawer dresser in excellent condition. Pickup near downtown Austin.
+            </p>
+            <div id="detail-seller">
+              <img
+                id="detail-seller-avatar"
+                src="https://scontent.xx.fbcdn.net/v/avatar.jpg"
+                width="40"
+                height="40"
+                alt="Alex Rivera"
+              />
+              <a id="detail-seller-profile-link" href="/commerce/profile/999888/">
+                Alex Rivera · 4.9 (34 ratings)
+              </a>
+            </div>
+            <form id="detail-quick-message" aria-label="Send seller a message">
+              <textarea id="detail-message-input" aria-label="Message to seller">Hi, is this still available?</textarea>
+              <button id="detail-message-send" type="submit" aria-label="Send">Send</button>
+            </form>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <div id="chat-dock-mw" data-pagelet="MWChatDock">Floating MW Chat Dock</div>
+  </body>
+</html>
+`;
+
 module.exports = {
   MARKETPLACE_BROWSE_HTML,
+  MARKETPLACE_FEED_GRID_HTML,
+  MARKETPLACE_LISTING_DETAIL_HTML,
   AUTH_AND_CONSENT_HTML,
 };

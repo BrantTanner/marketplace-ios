@@ -1,12 +1,14 @@
 /*
- * Bundled Marketplace iOS Web Runtime Stylesheet (Ticket #5)
+ * Bundled Marketplace iOS Web Runtime Stylesheet (Tickets #5 & #6)
  *
- * All hiding rules are strictly scoped under `html.mp-layout-active`, which is
- * omitted/removed automatically on authentication, 2FA, security checkpoint,
- * and cookie-consent paths (and toggleable via Diagnostics).
+ * All hiding and mobile reflow rules are strictly scoped under
+ * `html.mp-layout-active`, which is omitted/removed automatically on
+ * authentication, 2FA, security checkpoint, and cookie-consent paths
+ * (and toggleable via Diagnostics).
  *
- * Uses resilient semantic attributes (`role`, `aria-label`, `href`, `data-pagelet`)
- * rather than obfuscated Facebook CSS class names.
+ * Uses resilient semantic attributes (`role`, `aria-label`, `href`,
+ * `data-pagelet`, and runtime-assigned `data-mp-*` tags) rather than
+ * obfuscated Facebook CSS class names.
  */
 
 /* ==========================================================================
@@ -144,4 +146,195 @@ html.mp-layout-active [data-pagelet="MarketplaceCreateListing"] {
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;
+}
+
+/* ==========================================================================
+ * 5. Mobile Portrait Viewport & Zero Horizontal Overflow
+ * ========================================================================== */
+
+html.mp-layout-active,
+html.mp-layout-active body {
+  overflow-x: hidden !important;
+  max-width: 100vw !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
+  -webkit-text-size-adjust: 100% !important;
+}
+
+html.mp-layout-active *,
+html.mp-layout-active *::before,
+html.mp-layout-active *::after {
+  box-sizing: border-box !important;
+}
+
+html.mp-layout-active [role="main"],
+html.mp-layout-active [data-mp-flow-container="true"] {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  overflow-x: hidden !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+html.mp-layout-active [role="main"] img,
+html.mp-layout-active [role="main"] video,
+html.mp-layout-active [data-mp-browse-grid="true"] img,
+html.mp-layout-active [data-mp-detail-layout="true"] img,
+html.mp-layout-active [data-mp-detail-layout="true"] video {
+  max-width: 100% !important;
+}
+
+/* ==========================================================================
+ * 6. Browse Feed — Edge-to-Edge 2-Column Square-Thumbnail Grid
+ * ========================================================================== */
+
+html.mp-layout-active [data-mp-browse-grid="true"] {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 6px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
+}
+
+html.mp-layout-active [data-mp-browse-grid="true"] > :not([data-mp-listing-card="true"]) {
+  grid-column: 1 / -1 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+html.mp-layout-active [data-mp-listing-card="true"] {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+html.mp-layout-active [data-mp-listing-card="true"] a[href*="/marketplace/item/"] {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  text-decoration: none !important;
+}
+
+html.mp-layout-active [data-mp-listing-media-box="true"] {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: auto !important;
+  aspect-ratio: 1 / 1 !important;
+  overflow: hidden !important;
+}
+
+html.mp-layout-active [data-mp-listing-media="true"] {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 1 / 1 !important;
+  object-fit: cover !important;
+  border-radius: 0 !important;
+}
+
+html.mp-layout-active [data-mp-listing-price="true"] {
+  display: block !important;
+  font-weight: 700 !important;
+  font-size: 16px !important;
+  line-height: 1.25 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  padding: 4px 6px 0 6px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+html.mp-layout-active [data-mp-listing-title="true"] {
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+  font-weight: 500 !important;
+  font-size: 14px !important;
+  line-height: 1.3 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  padding: 2px 6px 6px 6px !important;
+  overflow: hidden !important;
+  word-break: break-word !important;
+}
+
+/* ==========================================================================
+ * 7. Listing Detail Pages — Vertical Mobile Stack
+ * ========================================================================== */
+
+html.mp-layout-active [data-mp-detail-layout="true"] {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+
+html.mp-layout-active [data-mp-detail-media="true"] {
+  order: 1 !important;
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+  flex: none !important;
+  position: relative !important;
+  overflow: hidden !important;
+}
+
+html.mp-layout-active [data-mp-detail-media="true"] img,
+html.mp-layout-active [data-mp-detail-media="true"] video {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  object-fit: contain !important;
+}
+
+html.mp-layout-active [data-mp-detail-info="true"] {
+  order: 2 !important;
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+  flex: none !important;
+  position: static !important;
+  overflow: visible !important;
+  padding: 12px 16px !important;
+  word-break: break-word !important;
+}
+
+html.mp-layout-active [data-mp-detail-info="true"] form,
+html.mp-layout-active [data-mp-detail-info="true"] textarea,
+html.mp-layout-active [data-mp-detail-info="true"] input[type="text"] {
+  max-width: 100% !important;
+  min-width: 0 !important;
 }

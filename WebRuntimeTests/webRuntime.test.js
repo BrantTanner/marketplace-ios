@@ -3,10 +3,21 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { MARKETPLACE_BROWSE_HTML, AUTH_AND_CONSENT_HTML } = require("./fixtures");
+const {
+  MARKETPLACE_BROWSE_HTML,
+  MARKETPLACE_FEED_GRID_HTML,
+  MARKETPLACE_LISTING_DETAIL_HTML,
+  AUTH_AND_CONSENT_HTML,
+} = require("./fixtures");
 const { BUNDLED_CSS, BUNDLED_JS, createRuntimeEnv } = require("./harness");
 
 const MARKETPLACE_HOME_URL = "https://www.facebook.com/marketplace/";
+const EXPECTED_MOBILE_VIEWPORT =
+  "width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover";
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function isHidden(window, element) {
   assert.ok(element, "Expected element to exist in fixture");
@@ -44,14 +55,16 @@ test("bundled CSS and JS contain no remote loading or obfuscated Facebook class 
   for (const block of selectorBlocks) {
     for (const selector of block.split(",")) {
       const trimmed = selector.trim();
+      const isRootOnly = trimmed === "html.mp-layout-active";
+      const isScopedDescendant = trimmed.startsWith("html.mp-layout-active ");
       assert.ok(
-        trimmed.startsWith("html.mp-layout-active "),
+        isRootOnly || isScopedDescendant,
         `Every stylesheet selector must be scoped under html.mp-layout-active; found: ${trimmed}`
       );
       // Guard against brittle obfuscated Facebook class names (e.g. .x1n2onr6, ._2s25)
       // outside quoted attribute values (e.g. href^="/home.php").
       const withoutScopeAndQuotedValues = trimmed
-        .slice("html.mp-layout-active ".length)
+        .slice("html.mp-layout-active".length)
         .replace(/"[^"]*"|'[^']*'/g, '""');
       assert.doesNotMatch(
         withoutScopeAndQuotedValues,
@@ -621,6 +634,389 @@ test("re-injecting marketplace.js is idempotent and does not duplicate bridge ev
     clearRecordedEvents();
     window.history.pushState({}, "", "/marketplace/item/222/");
     assert.equal(messages.routeChanged.length, 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
+// ============================================================================
+// 7. Mobile Viewport Enforcement & Zero Horizontal Overflow (Ticket #6)
+// ============================================================================
+
+test("enforces mobile viewport meta tag and overflow guards on Marketplace routes and restores cleanly on disable or auth", () => {
+  // 1. Desktop viewport meta tag is updated to mobile viewport and restored on disable / auth.
+  const feedEnv = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FEED_GRID_HTML,
+  });
+
+  try {
+    const { window, document } = feedEnv;
+    const viewportMeta = document.querySelector('meta[name="viewport"]');
+    assert.ok(viewportMeta, "Expected viewport meta tag to exist");
+    assert.equal(viewportMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+
+    // Zero horizontal overflow guards on html, body, [role="main"], and desktop flow wrapper.
+    const htmlStyle = window.getComputedStyle(document.documentElement);
+    const bodyStyle = window.getComputedStyle(document.body);
+    const mainStyle = window.getComputedStyle(document.getElementById("marketplace-feed-main"));
+    const wrapperStyle = window.getComputedStyle(document.getElementById("desktop-feed-wrapper"));
+
+    assert.equal(htmlStyle.overflowX, "hidden");
+    assert.equal(htmlStyle.maxWidth, "100vw");
+    assert.equal(bodyStyle.overflowX, "hidden");
+    assert.equal(bodyStyle.maxWidth, "100vw");
+    assert.equal(mainStyle.overflowX, "hidden");
+    assert.equal(mainStyle.maxWidth, "100%");
+    assert.equal(mainStyle.minWidth, "0");
+    assert.equal(wrapperStyle.overflowX, "hidden");
+    assert.equal(wrapperStyle.maxWidth, "100%");
+    assert.equal(wrapperStyle.minWidth, "0");
+
+    // Disabling layout restores original desktop viewport content and removes overflow overrides.
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+    assert.equal(viewportMeta.getAttribute("content"), "width=1024");
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.notEqual(window.getComputedStyle(document.documentElement).overflowX, "hidden");
+    assert.equal(
+      window.getComputedStyle(document.getElementById("desktop-feed-wrapper")).minWidth,
+      "1080px"
+    );
+
+    // Re-enabling restores mobile viewport and overflow guards.
+    window.__marketplaceRuntime.setLayoutEnabled(true);
+    assert.equal(viewportMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+    assert.equal(window.getComputedStyle(document.documentElement).overflowX, "hidden");
+
+    // Navigating via SPA to an auth/checkpoint route restores original viewport cleanly.
+    window.history.pushState({}, "", "/checkpoint/1501092823525282/");
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.equal(viewportMeta.getAttribute("content"), "width=1024");
+  } finally {
+    feedEnv.cleanup();
+  }
+
+  // 2. When a Marketplace page has no initial viewport meta, runtime injects one and removes it when disabled.
+  const noMetaEnv = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_BROWSE_HTML,
+  });
+  try {
+    const { window, document } = noMetaEnv;
+    const createdMeta = document.querySelector('meta[name="viewport"]');
+    assert.ok(createdMeta, "Expected runtime to inject viewport meta when absent");
+    assert.equal(createdMeta.getAttribute("content"), EXPECTED_MOBILE_VIEWPORT);
+
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+    assert.equal(
+      document.querySelector('meta[name="viewport"]'),
+      null,
+      "Expected runtime-created viewport meta to be removed when layout is disabled"
+    );
+  } finally {
+    noMetaEnv.cleanup();
+  }
+
+  // 3. Auth/login route never receives mobile viewport mutation or overflow overrides.
+  const authHTMLWithViewport = AUTH_AND_CONSENT_HTML.replace(
+    "<title>",
+    '<meta name="viewport" content="width=980" /><title>'
+  );
+  const authEnv = createRuntimeEnv({
+    url: "https://www.facebook.com/login",
+    html: authHTMLWithViewport,
+  });
+  try {
+    const { window, document } = authEnv;
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.equal(
+      document.querySelector('meta[name="viewport"]').getAttribute("content"),
+      "width=980"
+    );
+    assert.notEqual(window.getComputedStyle(document.documentElement).overflowX, "hidden");
+  } finally {
+    authEnv.cleanup();
+  }
+});
+
+// ============================================================================
+// 8. Browse Feed Semantic Tagging & 2-Column Square-Thumbnail Reflow
+// ============================================================================
+
+test("browse feed tags repeating listing cards (including dynamically appended items) and reflows into a 2-column square-thumbnail grid", async () => {
+  const env = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FEED_GRID_HTML,
+  });
+
+  try {
+    const { window, document } = env;
+    const grid = document.getElementById("feed-grid");
+    assert.equal(grid.getAttribute("data-mp-browse-grid"), "true");
+
+    // Verify computed 2-column edge-to-edge grid styles.
+    const gridStyle = window.getComputedStyle(grid);
+    assert.equal(gridStyle.display, "grid");
+    assert.equal(
+      gridStyle.getPropertyValue("grid-template-columns"),
+      "repeat(2, minmax(0, 1fr))"
+    );
+    assert.equal(gridStyle.getPropertyValue("gap"), "6px");
+    assert.equal(gridStyle.width, "100%");
+    assert.equal(gridStyle.minWidth, "0");
+
+    // Verify all 4 initial cards (normal, discounted + crossed-out, Free, multi-link) are tagged & styled.
+    for (let idx = 1; idx <= 4; idx += 1) {
+      const card = document.getElementById(`grid-card-${idx}`);
+      const img = document.getElementById(`grid-img-${idx}`);
+      const mediaBox = document.getElementById(`grid-media-box-${idx}`);
+      const price = document.getElementById(`grid-price-${idx}`);
+      const title = document.getElementById(`grid-title-${idx}`);
+
+      assert.equal(card.getAttribute("data-mp-listing-card"), "true", `card ${idx}`);
+      assert.equal(img.getAttribute("data-mp-listing-media"), "true", `img ${idx}`);
+      assert.equal(mediaBox.getAttribute("data-mp-listing-media-box"), "true", `media box ${idx}`);
+      assert.equal(price.getAttribute("data-mp-listing-price"), "true", `price ${idx}`);
+      assert.equal(title.getAttribute("data-mp-listing-title"), "true", `title ${idx}`);
+
+      const imgStyle = window.getComputedStyle(img);
+      assert.equal(imgStyle.getPropertyValue("aspect-ratio"), "1 / 1");
+      assert.equal(imgStyle.getPropertyValue("object-fit"), "cover");
+      assert.equal(imgStyle.width, "100%");
+
+      const priceStyle = window.getComputedStyle(price);
+      assert.equal(priceStyle.fontWeight, "700");
+
+      const titleStyle = window.getComputedStyle(title);
+      assert.equal(titleStyle.minWidth, "0");
+      assert.equal(titleStyle.overflow, "hidden");
+    }
+
+    // Crossed-out original price on card 2 must NOT be mis-tagged as the title.
+    assert.equal(
+      document.getElementById("grid-old-price-2").hasAttribute("data-mp-listing-title"),
+      false
+    );
+
+    // Non-card spinner and sidebar listing link must NOT be tagged as listing cards.
+    assert.equal(
+      document.getElementById("feed-spinner").hasAttribute("data-mp-listing-card"),
+      false
+    );
+    assert.equal(
+      document.getElementById("sidebar-item-shortcut").hasAttribute("data-mp-listing-card"),
+      false
+    );
+
+    // Simulate Facebook infinite scroll appending a burst of new listing cards dynamically.
+    const spinner = document.getElementById("feed-spinner");
+    for (let next = 5; next <= 7; next += 1) {
+      const card = document.createElement("article");
+      card.id = `grid-card-${next}`;
+      card.className = "fb-desktop-card";
+      card.innerHTML = `
+        <a href="/marketplace/item/${next}0${next}0${next}0/">
+          <div id="grid-media-box-${next}" class="fb-desktop-thumb-box">
+            <img id="grid-img-${next}" src="https://scontent.xx.fbcdn.net/v/item-${next}.jpg" alt="Item ${next}" />
+          </div>
+          <div>
+            <span id="grid-price-${next}">$${next * 25}</span>
+            <span id="grid-title-${next}">Dynamically Loaded Item #${next}</span>
+          </div>
+        </a>
+      `;
+      grid.insertBefore(card, spinner);
+    }
+
+    // Wait for throttled MutationObserver pass (~50ms throttle).
+    await wait(100);
+
+    for (let next = 5; next <= 7; next += 1) {
+      const card = document.getElementById(`grid-card-${next}`);
+      const img = document.getElementById(`grid-img-${next}`);
+      const price = document.getElementById(`grid-price-${next}`);
+      const title = document.getElementById(`grid-title-${next}`);
+
+      assert.equal(card.getAttribute("data-mp-listing-card"), "true", `dynamic card ${next}`);
+      assert.equal(img.getAttribute("data-mp-listing-media"), "true", `dynamic img ${next}`);
+      assert.equal(price.getAttribute("data-mp-listing-price"), "true", `dynamic price ${next}`);
+      assert.equal(title.getAttribute("data-mp-listing-title"), "true", `dynamic title ${next}`);
+
+      const imgStyle = window.getComputedStyle(img);
+      assert.equal(imgStyle.getPropertyValue("aspect-ratio"), "1 / 1");
+      assert.equal(imgStyle.getPropertyValue("object-fit"), "cover");
+      assert.equal(window.getComputedStyle(price).fontWeight, "700");
+    }
+
+    // Disabling layout clears browse tags and restores desktop grid styling.
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+    assert.equal(grid.hasAttribute("data-mp-browse-grid"), false);
+    assert.equal(document.getElementById("grid-card-1").hasAttribute("data-mp-listing-card"), false);
+    assert.equal(window.getComputedStyle(grid).display, "flex");
+  } finally {
+    env.cleanup();
+  }
+});
+
+// ============================================================================
+// 9. Listing Detail Split-Pane Semantic Tagging & Vertical Mobile Stack
+// ============================================================================
+
+test("listing detail split pane is semantically tagged and stacked vertically above seller details and quick-message box", async () => {
+  const detailURL = "https://www.facebook.com/marketplace/item/555555555/";
+  const env = createRuntimeEnv({
+    url: detailURL,
+    html: MARKETPLACE_LISTING_DETAIL_HTML,
+  });
+
+  try {
+    const { window, document } = env;
+
+    // Mobile viewport & overflow guards are active on listing detail page.
+    assert.equal(
+      document.querySelector('meta[name="viewport"]').getAttribute("content"),
+      EXPECTED_MOBILE_VIEWPORT
+    );
+    assert.equal(window.getComputedStyle(document.documentElement).overflowX, "hidden");
+    assert.equal(
+      window.getComputedStyle(document.getElementById("detail-outer-wrapper")).minWidth,
+      "0"
+    );
+
+    // Split container, photo gallery pane, and info pane are tagged accurately.
+    const splitContainer = document.getElementById("detail-split-container");
+    const mediaPane = document.getElementById("detail-media-pane");
+    const infoPane = document.getElementById("detail-info-pane");
+
+    assert.equal(splitContainer.getAttribute("data-mp-detail-layout"), "true");
+    assert.equal(mediaPane.getAttribute("data-mp-detail-media"), "true");
+    assert.equal(infoPane.getAttribute("data-mp-detail-info"), "true");
+
+    // Computed styles stack photo gallery cleanly above details/seller/quick-message box.
+    const splitStyle = window.getComputedStyle(splitContainer);
+    const mediaStyle = window.getComputedStyle(mediaPane);
+    const infoStyle = window.getComputedStyle(infoPane);
+
+    assert.equal(splitStyle.display, "flex");
+    assert.equal(splitStyle.flexDirection, "column");
+    assert.equal(splitStyle.width, "100%");
+    assert.equal(splitStyle.maxWidth, "100%");
+    assert.equal(splitStyle.minWidth, "0");
+
+    assert.equal(mediaStyle.order, "1");
+    assert.equal(mediaStyle.width, "100%");
+    assert.equal(mediaStyle.maxWidth, "100%");
+    assert.equal(mediaStyle.minWidth, "0");
+
+    assert.equal(infoStyle.order, "2");
+    assert.equal(infoStyle.width, "100%");
+    assert.equal(infoStyle.maxWidth, "100%");
+    assert.equal(infoStyle.minWidth, "0");
+
+    // Hero listing image fills mobile width cleanly while seller link & quick-message box remain visible.
+    const heroImgStyle = window.getComputedStyle(document.getElementById("detail-hero-img"));
+    assert.equal(heroImgStyle.width, "100%");
+    assert.equal(heroImgStyle.getPropertyValue("object-fit"), "contain");
+
+    assert.equal(isHidden(window, document.getElementById("detail-seller-profile-link")), false);
+    assert.equal(isHidden(window, document.getElementById("detail-quick-message")), false);
+    assert.equal(isHidden(window, document.getElementById("detail-message-input")), false);
+    assert.equal(isHidden(window, document.getElementById("detail-message-send")), false);
+
+    // Top nav and floating chat dock remain hidden on detail pages.
+    assert.equal(isHidden(window, document.getElementById("top-nav")), true);
+    assert.equal(isHidden(window, document.getElementById("chat-dock-mw")), true);
+
+    // Diagnostics disable removes vertical stack reflow and restores original desktop split-pane layout & viewport.
+    window.__marketplaceRuntime.setLayoutEnabled(false);
+    assert.equal(splitContainer.hasAttribute("data-mp-detail-layout"), false);
+    assert.equal(mediaPane.hasAttribute("data-mp-detail-media"), false);
+    assert.equal(infoPane.hasAttribute("data-mp-detail-info"), false);
+    assert.equal(window.getComputedStyle(splitContainer).flexDirection, "row");
+    assert.equal(
+      document.querySelector('meta[name="viewport"]').getAttribute("content"),
+      "width=1280"
+    );
+
+    // Re-enabling restores vertical stack immediately.
+    window.__marketplaceRuntime.setLayoutEnabled(true);
+    assert.equal(splitContainer.getAttribute("data-mp-detail-layout"), "true");
+    assert.equal(window.getComputedStyle(splitContainer).flexDirection, "column");
+
+    // SPA navigation away from listing detail to browse feed cleans up stale detail tags.
+    window.history.pushState({}, "", "/marketplace/");
+    assert.equal(splitContainer.hasAttribute("data-mp-detail-layout"), false);
+    assert.equal(mediaPane.hasAttribute("data-mp-detail-media"), false);
+    assert.equal(infoPane.hasAttribute("data-mp-detail-info"), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("dynamic SPA transition from browse feed to listing detail tags asynchronously rendered split pane via MutationObserver", async () => {
+  const env = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FEED_GRID_HTML,
+  });
+
+  try {
+    const { window, document } = env;
+    assert.equal(
+      document.getElementById("feed-grid").getAttribute("data-mp-browse-grid"),
+      "true"
+    );
+
+    // Simulate tapping a listing card: React calls pushState, then asynchronously mounts the detail dialog.
+    window.history.pushState({}, "", "/marketplace/item/777888999/");
+
+    const detailDialog = document.createElement("div");
+    detailDialog.id = "spa-detail-dialog";
+    detailDialog.setAttribute("role", "dialog");
+    detailDialog.setAttribute("aria-label", "Listing details");
+    detailDialog.innerHTML = `
+      <div id="spa-split" class="fb-spa-split">
+        <div id="spa-info" class="fb-spa-info">
+          <h1>Vintage Coffee Grinder</h1>
+          <span>$45</span>
+          <a href="/marketplace/profile/12345/">Seller Name</a>
+          <form aria-label="Send seller a message">
+            <input type="text" value="Is this available?" />
+            <button type="submit">Send</button>
+          </form>
+        </div>
+        <div id="spa-media" class="fb-spa-media">
+          <img src="https://scontent.xx.fbcdn.net/v/grinder.jpg" alt="Coffee Grinder" />
+          <button type="button" aria-label="Next photo">Next</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(detailDialog);
+
+    // Wait for throttled MutationObserver pass.
+    await wait(100);
+
+    const spaSplit = document.getElementById("spa-split");
+    const spaMedia = document.getElementById("spa-media");
+    const spaInfo = document.getElementById("spa-info");
+
+    assert.equal(spaSplit.getAttribute("data-mp-detail-layout"), "true");
+    assert.equal(spaMedia.getAttribute("data-mp-detail-media"), "true");
+    assert.equal(spaInfo.getAttribute("data-mp-detail-info"), "true");
+
+    // Even when info appears before media in source order, CSS order stacks media on top.
+    assert.equal(window.getComputedStyle(spaSplit).flexDirection, "column");
+    assert.equal(window.getComputedStyle(spaMedia).order, "1");
+    assert.equal(window.getComputedStyle(spaInfo).order, "2");
+
+    // Returning to Marketplace feed cleans up stale detail tags cleanly.
+    window.history.pushState({}, "", "/marketplace/");
+    assert.equal(spaSplit.hasAttribute("data-mp-detail-layout"), false);
+    assert.equal(spaMedia.hasAttribute("data-mp-detail-media"), false);
+    assert.equal(spaInfo.hasAttribute("data-mp-detail-info"), false);
+    assert.equal(
+      document.getElementById("feed-grid").getAttribute("data-mp-browse-grid"),
+      "true"
+    );
   } finally {
     env.cleanup();
   }
