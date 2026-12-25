@@ -25,6 +25,14 @@ final class MarketplaceAppControllerTests: XCTestCase {
             MarketplaceConfig.marketplaceSavedURL.absoluteString,
             "https://www.facebook.com/marketplace/you/saved"
         )
+        XCTAssertEqual(
+            MarketplaceConfig.messengerAppURL.absoluteString,
+            "fb-messenger://"
+        )
+        XCTAssertEqual(
+            MarketplaceConfig.messengerPublicAppURL.absoluteString,
+            "fb-messenger-public://"
+        )
     }
 
     func testMakeWebViewEnablesStandardLeftEdgeSwipeBackGesture() {
@@ -34,8 +42,9 @@ final class MarketplaceAppControllerTests: XCTestCase {
 
     // MARK: - Bottom Bar Tab Transitions & Emitted Commands
 
-    func testBottomBarTabTransitionsEmitExpectedCommandsAndReserveMessenger() {
-        let store = MarketplaceAppStore()
+    func testBottomBarTabTransitionsEmitExpectedCommandsAndLaunchMessenger() {
+        let externalOpener = AppControllerExternalURLOpener()
+        let store = MarketplaceAppStore(externalURLOpener: externalOpener)
         var emittedCommands: [WebViewCommand] = []
         var cancellables: Set<AnyCancellable> = []
 
@@ -62,10 +71,12 @@ final class MarketplaceAppControllerTests: XCTestCase {
             ]
         )
 
-        // Reserved Messenger tab does not emit spurious navigations or corrupt activeTab.
+        // Tapping Messenger launches the standalone Messenger app directly without altering WebView routes.
         store.selectTab(.messenger)
         XCTAssertEqual(store.activeTab, .browse)
         XCTAssertEqual(emittedCommands.count, 2)
+        XCTAssertEqual(externalOpener.openedURLs, [MarketplaceConfig.messengerAppURL])
+        XCTAssertNil(store.toastMessage)
 
         // Tapping Filters toggles the filter drawer and syncs activeTab.
         emittedCommands.removeAll()
@@ -522,6 +533,69 @@ final class MarketplaceAppControllerTests: XCTestCase {
         coordinator.detach()
     }
 
+    // MARK: - Standalone Messenger Tab Launch & Missing-App Toast (Ticket #8)
+
+    func testMessengerTabFallsBackToPublicSchemeAndShowsToastWhenMessengerIsNotInstalled() {
+        let externalOpener = AppControllerExternalURLOpener()
+        let store = MarketplaceAppStore(externalURLOpener: externalOpener)
+
+        // 1. Primary fb-messenger:// fails, fallback fb-messenger-public:// succeeds -> no error toast.
+        externalOpener.openHandler = { url in
+            url == MarketplaceConfig.messengerPublicAppURL
+        }
+        store.selectTab(.messenger)
+        XCTAssertEqual(
+            externalOpener.openedURLs,
+            [MarketplaceConfig.messengerAppURL, MarketplaceConfig.messengerPublicAppURL]
+        )
+        XCTAssertNil(store.toastMessage)
+
+        // 2. Both schemes fail -> shows clear missing-Messenger toast message.
+        externalOpener.reset()
+        externalOpener.openHandler = { _ in false }
+        store.selectTab(.messenger)
+        XCTAssertEqual(
+            externalOpener.openedURLs,
+            [MarketplaceConfig.messengerAppURL, MarketplaceConfig.messengerPublicAppURL]
+        )
+        XCTAssertEqual(store.toastMessage, MarketplaceConfig.missingMessengerToastMessage)
+
+        store.dismissToast()
+        XCTAssertNil(store.toastMessage)
+    }
+
+    func testToastAutoDismissesReplacesPriorTimerAndSupportsManualDismiss() async {
+        let externalOpener = AppControllerExternalURLOpener()
+        let store = MarketplaceAppStore(externalURLOpener: externalOpener)
+
+        // 1. Auto-dismisses after duration.
+        store.showToast("Messenger not installed", duration: 0.06)
+        XCTAssertEqual(store.toastMessage, "Messenger not installed")
+
+        try? await Task.sleep(nanoseconds: 140_000_000)
+        XCTAssertNil(store.toastMessage)
+
+        // 2. Showing a new toast cancels the prior dismiss timer so the new toast stays visible.
+        store.showToast("First notice", duration: 0.05)
+        store.showToast("Second notice", duration: 0.22)
+        XCTAssertEqual(store.toastMessage, "Second notice")
+
+        try? await Task.sleep(nanoseconds: 90_000_000)
+        XCTAssertEqual(store.toastMessage, "Second notice")
+
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(store.toastMessage)
+
+        // 3. Manual dismissal and blank messages clear toast cleanly.
+        store.showToast("Persistent notice", duration: 5.0)
+        XCTAssertEqual(store.toastMessage, "Persistent notice")
+        store.dismissToast()
+        XCTAssertNil(store.toastMessage)
+
+        store.showToast("   ", duration: 1.0)
+        XCTAssertNil(store.toastMessage)
+    }
+
     // MARK: - Helpers
 
     private func makeURL(_ string: String) -> URL {
@@ -612,5 +686,20 @@ private final class SpyRefreshControl: UIRefreshControl {
     override func endRefreshing() {
         endRefreshingCount += 1
         refreshingState = false
+    }
+}
+
+private final class AppControllerExternalURLOpener: ExternalURLOpening {
+    @MainActor private(set) var openedURLs: [URL] = []
+    @MainActor var openHandler: ((URL) -> Bool)?
+
+    @MainActor func open(_ url: URL, completion: (@MainActor @Sendable (Bool) -> Void)?) {
+        openedURLs.append(url)
+        let result = openHandler?(url) ?? true
+        completion?(result)
+    }
+
+    @MainActor func reset() {
+        openedURLs.removeAll()
     }
 }

@@ -1330,3 +1330,500 @@ test("filter sidebar rendered dynamically via MutationObserver is tagged and lif
     env.cleanup();
   }
 });
+
+// ============================================================================
+// 11. Standalone Messenger Handoff & Sidebar Inbox Link Hiding (Ticket #8)
+// ============================================================================
+
+test("Marketplace sidebar Inbox and Messenger links are hidden while inline quick-message forms remain visible", () => {
+  const browseEnv = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_BROWSE_HTML,
+  });
+
+  try {
+    const { window, document } = browseEnv;
+    for (const id of [
+      "sidebar-inbox",
+      "sidebar-inbox-abs",
+      "sidebar-messages",
+      "sidebar-messaging",
+      "sidebar-messenger-com",
+      "sidebar-m-me",
+    ]) {
+      assert.equal(
+        isHidden(window, document.getElementById(id)),
+        true,
+        `Expected messaging link #${id} to be hidden under mp-layout-active`
+      );
+    }
+
+    // Inline quick-message form must remain visible.
+    assert.equal(isHidden(window, document.getElementById("inline-quick-message")), false);
+  } finally {
+    browseEnv.cleanup();
+  }
+
+  const sidebarEnv = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_FILTER_SIDEBAR_HTML,
+  });
+
+  try {
+    const { window, document } = sidebarEnv;
+    assert.equal(isHidden(window, document.getElementById("sidebar-inbox-link")), true);
+    assert.equal(isHidden(window, document.getElementById("sidebar-messages-link")), true);
+    assert.equal(isHidden(window, document.getElementById("sidebar-browse-all")), false);
+    assert.equal(isHidden(window, document.getElementById("sidebar-saved-link")), false);
+  } finally {
+    sidebarEnv.cleanup();
+  }
+});
+
+test("SPA pushState, replaceState, popstate, initial load, and anchor clicks intercept all Messenger routes", () => {
+  const env = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_BROWSE_HTML,
+  });
+
+  try {
+    const { dom, window, document, messages, redirects, clearRecordedEvents } = env;
+
+    // 1. history.pushState & history.replaceState intercept Facebook messaging paths.
+    const messengerPaths = [
+      "/marketplace/inbox",
+      "/marketplace/inbox/",
+      "/marketplace/inbox/t/12345",
+      "/messages",
+      "/messages/t/999888",
+      "/messaging",
+      "/messaging/thread/777",
+    ];
+
+    for (const method of ["pushState", "replaceState"]) {
+      for (const targetPath of messengerPaths) {
+        clearRecordedEvents();
+        const urlBefore = window.location.href;
+
+        window.history[method]({}, "", targetPath);
+
+        assert.equal(
+          window.location.href,
+          urlBefore,
+          `${method} must prevent SPA URL from changing to ${targetPath}`
+        );
+        assert.deepEqual(messages.openMessenger, [
+          {
+            source: "spa_route",
+            url: new URL(targetPath, MARKETPLACE_HOME_URL).href,
+          },
+        ]);
+        assert.equal(messages.blockedRoute.length, 0);
+        assert.equal(messages.routeChanged.length, 0);
+        assert.equal(redirects.length, 0);
+      }
+    }
+
+    // Lookalike paths do not falsely match Messenger prefixes (redirected as non-Marketplace).
+    for (const lookalikePath of ["/messages-help", "/messagingfake"]) {
+      clearRecordedEvents();
+      window.history.pushState({}, "", lookalikePath);
+      assert.equal(messages.openMessenger.length, 0);
+      assert.equal(messages.blockedRoute.length, 1);
+      assert.deepEqual(redirects, [MARKETPLACE_HOME_URL]);
+    }
+
+    // 2. Capturing anchor click intercepts Messenger schemes, domains, web paths, and shimmed links.
+    let reactBubbleClicks = 0;
+    document.body.addEventListener("click", () => {
+      reactBubbleClicks += 1;
+    });
+
+    const messengerClickTargets = [
+      { id: "sidebar-inbox", clickChild: true, expectedURL: "https://www.facebook.com/marketplace/inbox" },
+      { id: "sidebar-inbox-abs", expectedURL: "https://www.facebook.com/marketplace/inbox/t/12345" },
+      { id: "sidebar-messages", expectedURL: "https://www.facebook.com/messages/t/999888" },
+      { id: "sidebar-messaging", expectedURL: "https://www.facebook.com/messaging/thread/777" },
+      { id: "sidebar-messenger-com", expectedURL: "https://www.messenger.com/t/555" },
+      { id: "sidebar-m-me", expectedURL: "https://m.me/alex.seller" },
+      { id: "messenger-scheme-link", expectedURL: "fb-messenger://user-thread/12345" },
+      { id: "messenger-public-scheme-link", expectedURL: "fb-messenger-public://user-thread/12345" },
+      { id: "shimmed-m-me-link", expectedURL: "https://m.me/seller.handle" },
+      { id: "shimmed-messenger-com-link", expectedURL: "https://www.messenger.com/t/999" },
+      { id: "shimmed-inbox-link", expectedURL: "https://www.facebook.com/marketplace/inbox" },
+      { id: "shimmed-messenger-scheme-link", expectedURL: "fb-messenger://user-thread/42" },
+    ];
+
+    for (const target of messengerClickTargets) {
+      clearRecordedEvents();
+      reactBubbleClicks = 0;
+
+      const anchor = document.getElementById(target.id);
+      const clickNode = target.clickChild ? anchor.firstElementChild : anchor;
+      const event = dispatchElementClick(window, clickNode);
+
+      assert.equal(event.defaultPrevented, true, `Expected click on #${target.id} to be prevented`);
+      assert.equal(reactBubbleClicks, 0, `Expected capture listener to block bubbling for #${target.id}`);
+      assert.deepEqual(messages.openMessenger, [
+        { source: "link_click", url: target.expectedURL },
+      ]);
+      assert.equal(messages.blockedRoute.length, 0);
+      assert.equal(redirects.length, 0);
+    }
+
+    // 3. popstate onto a messaging URL emits openMessenger and redirects to Marketplace home.
+    clearRecordedEvents();
+    dom.reconfigure({ url: "https://www.facebook.com/marketplace/inbox" });
+    window.dispatchEvent(new window.PopStateEvent("popstate"));
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.deepEqual(messages.openMessenger, [
+      { source: "popstate", url: "https://www.facebook.com/marketplace/inbox" },
+    ]);
+    assert.deepEqual(redirects, [MARKETPLACE_HOME_URL]);
+
+    clearRecordedEvents();
+    dom.reconfigure({ url: "https://www.facebook.com/messages/t/456789" });
+    window.dispatchEvent(new window.PopStateEvent("popstate"));
+    assert.deepEqual(messages.openMessenger, [
+      { source: "popstate", url: "https://www.facebook.com/messages/t/456789" },
+    ]);
+    assert.deepEqual(redirects, [MARKETPLACE_HOME_URL]);
+  } finally {
+    env.cleanup();
+  }
+
+  // 4. Direct initial load on a web messaging route emits openMessenger and redirects away.
+  const directInboxEnv = createRuntimeEnv({
+    url: "https://www.facebook.com/marketplace/inbox",
+    html: MARKETPLACE_BROWSE_HTML,
+  });
+  try {
+    const { document, messages, redirects } = directInboxEnv;
+    assert.equal(document.documentElement.classList.contains("mp-layout-active"), false);
+    assert.deepEqual(messages.openMessenger, [
+      { source: "initial_route", url: "https://www.facebook.com/marketplace/inbox" },
+    ]);
+    assert.deepEqual(redirects, [MARKETPLACE_HOME_URL]);
+    assert.equal(messages.routeChanged.length, 0);
+  } finally {
+    directInboxEnv.cleanup();
+  }
+});
+
+// ============================================================================
+// 12. Listing Detail Quick-Message Debounced Auto-Handoff (~950 ms)
+// ============================================================================
+
+test("listing detail quick-message Send click and Enter-to-send wait before emitting a single debounced openMessenger", async () => {
+  const detailURL = "https://www.facebook.com/marketplace/item/555555555/";
+
+  // Verify default 950ms delay and 2500ms debounce constants when not overridden.
+  const defaultConfigEnv = createRuntimeEnv({
+    url: detailURL,
+    html: MARKETPLACE_LISTING_DETAIL_HTML,
+  });
+  try {
+    assert.equal(defaultConfigEnv.window.__marketplaceRuntime.quickMessageDelayMs, 950);
+    assert.equal(defaultConfigEnv.window.__marketplaceRuntime.quickMessageDebounceMs, 2500);
+  } finally {
+    defaultConfigEnv.cleanup();
+  }
+
+  // Exercise timing, non-preventDefault, and debounce behavior with fast deterministic test config.
+  const env = createRuntimeEnv({
+    url: detailURL,
+    html: MARKETPLACE_LISTING_DETAIL_HTML,
+    quickMessageDelayMs: 60,
+    quickMessageDebounceMs: 160,
+  });
+
+  try {
+    const { window, document, messages, clearRecordedEvents } = env;
+    clearRecordedEvents();
+
+    const textarea = document.getElementById("detail-message-input");
+    const sendButton = document.getElementById("detail-message-send");
+
+    // Simulate Facebook's own form/button handler clearing input on click without breaking capture detection.
+    let facebookSendHandlerCount = 0;
+    let observedDefaultPreventedOnClick = null;
+    sendButton.addEventListener("click", (ev) => {
+      facebookSendHandlerCount += 1;
+      observedDefaultPreventedOnClick = ev.defaultPrevented;
+      ev.preventDefault(); // Prevent jsdom form submit navigation
+    });
+
+    // 1. Clicking Send triggers Facebook's handler, waits delay, and emits ONE openMessenger event.
+    dispatchElementClick(window, sendButton);
+    assert.equal(facebookSendHandlerCount, 1);
+    assert.equal(
+      observedDefaultPreventedOnClick,
+      false,
+      "Runtime must NOT preventDefault on quick-message Send click"
+    );
+    assert.equal(
+      messages.openMessenger.length,
+      0,
+      "Must wait for delay before emitting openMessenger"
+    );
+
+    // Rapid second tap while pending must be debounced.
+    dispatchElementClick(window, sendButton);
+    await wait(25);
+    assert.equal(messages.openMessenger.length, 0, "Must still be waiting before delay elapses");
+
+    await wait(60);
+    assert.deepEqual(messages.openMessenger, [
+      { source: "quick_message", url: detailURL },
+    ]);
+
+    // Click immediately after emission (still within debounce window) is ignored.
+    dispatchElementClick(window, sendButton);
+    await wait(80);
+    assert.equal(messages.openMessenger.length, 1);
+
+    // Wait for debounce window to expire, then test Enter-to-send + simultaneous submit click.
+    await wait(120);
+    clearRecordedEvents();
+
+    let facebookKeydownCount = 0;
+    let observedDefaultPreventedOnEnter = null;
+    textarea.addEventListener("keydown", (ev) => {
+      facebookKeydownCount += 1;
+      observedDefaultPreventedOnEnter = ev.defaultPrevented;
+    });
+
+    const enterEvent = new window.KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    textarea.dispatchEvent(enterEvent);
+    // Simulate form also triggering a click on Send right after Enter.
+    dispatchElementClick(window, sendButton);
+
+    assert.equal(facebookKeydownCount, 1);
+    assert.equal(
+      observedDefaultPreventedOnEnter,
+      false,
+      "Runtime must NOT preventDefault on Enter-to-send"
+    );
+    assert.equal(messages.openMessenger.length, 0);
+
+    await wait(85);
+    assert.deepEqual(messages.openMessenger, [
+      { source: "quick_message", url: detailURL },
+    ]);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("quick-message handoff supports React contenteditable + role=button and ignores modifiers, empty input, disabled Send, unrelated buttons, and non-listing routes", async () => {
+  const detailURL = "https://www.facebook.com/marketplace/item/888888888/";
+  const reactDetailHTML = `<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Listing</title></head>
+  <body>
+    <main role="main">
+      <div id="detail-info">
+        <h1>Espresso Machine</h1>
+        <button id="save-btn" type="button" aria-label="Save">Save</button>
+        <button id="share-btn" type="button" aria-label="Share">Share</button>
+        <div id="react-quick-msg" aria-label="Send seller a message">
+          <div id="react-msg-input" contenteditable="true" role="textbox" aria-label="Message to seller">Is this still available?</div>
+          <div id="react-msg-send" role="button" aria-label="Send"><span>Send</span></div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>`;
+
+  const env = createRuntimeEnv({
+    url: detailURL,
+    html: reactDetailHTML,
+    quickMessageDelayMs: 40,
+    quickMessageDebounceMs: 80,
+  });
+
+  try {
+    const { window, document, messages, clearRecordedEvents } = env;
+    clearRecordedEvents();
+
+    const msgInput = document.getElementById("react-msg-input");
+    const sendBtn = document.getElementById("react-msg-send");
+    const saveBtn = document.getElementById("save-btn");
+    const shareBtn = document.getElementById("share-btn");
+
+    // 1. Unrelated buttons on listing detail page never trigger openMessenger.
+    dispatchElementClick(window, saveBtn);
+    dispatchElementClick(window, shareBtn);
+    await wait(60);
+    assert.equal(messages.openMessenger.length, 0);
+
+    // 2. Shift+Enter, Ctrl+Enter, Alt+Enter, Meta+Enter, and isComposing Enter do not trigger handoff.
+    for (const opts of [
+      { shiftKey: true },
+      { ctrlKey: true },
+      { altKey: true },
+      { metaKey: true },
+      { isComposing: true },
+    ]) {
+      msgInput.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          ...opts,
+        })
+      );
+    }
+    await wait(60);
+    assert.equal(messages.openMessenger.length, 0);
+
+    // 3. Empty or whitespace-only input does not trigger on Send click or Enter.
+    msgInput.textContent = "   \n  ";
+    dispatchElementClick(window, sendBtn);
+    msgInput.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    );
+    await wait(60);
+    assert.equal(messages.openMessenger.length, 0);
+
+    // 4. Disabled Send control does not trigger even with non-empty text.
+    msgInput.textContent = "Can I pick up today?";
+    sendBtn.setAttribute("aria-disabled", "true");
+    dispatchElementClick(window, sendBtn);
+    await wait(60);
+    assert.equal(messages.openMessenger.length, 0);
+    sendBtn.removeAttribute("aria-disabled");
+
+    // 5. Clicking nested <span> inside enabled React role="button" triggers handoff after delay.
+    dispatchElementClick(window, sendBtn.firstElementChild);
+    await wait(60);
+    assert.deepEqual(messages.openMessenger, [
+      { source: "quick_message", url: detailURL },
+    ]);
+
+    // 6. After debounce expires, Enter inside contenteditable triggers handoff.
+    await wait(100);
+    clearRecordedEvents();
+    msgInput.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    );
+    await wait(60);
+    assert.deepEqual(messages.openMessenger, [
+      { source: "quick_message", url: detailURL },
+    ]);
+  } finally {
+    env.cleanup();
+  }
+
+  // 7. Quick-message form on non-listing browse route must NOT trigger handoff.
+  const browseEnv = createRuntimeEnv({
+    url: MARKETPLACE_HOME_URL,
+    html: MARKETPLACE_BROWSE_HTML,
+    quickMessageDelayMs: 40,
+    quickMessageDebounceMs: 80,
+  });
+  try {
+    const { window, document, messages, clearRecordedEvents } = browseEnv;
+    clearRecordedEvents();
+
+    const form = document.getElementById("inline-quick-message");
+    const input = form.querySelector("input");
+    const submitBtn = form.querySelector("button");
+    submitBtn.addEventListener("click", (ev) => ev.preventDefault());
+
+    dispatchElementClick(window, submitBtn);
+    input.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    );
+    await wait(60);
+    assert.equal(messages.openMessenger.length, 0);
+  } finally {
+    browseEnv.cleanup();
+  }
+});
+
+test("pending quick-message handoff timer is cancelled on navigation away from listing or destroy()", async () => {
+  const detailURL = "https://www.facebook.com/marketplace/item/555555555/";
+
+  // 1. Navigating back to Marketplace browse cancels pending handoff.
+  const navEnv = createRuntimeEnv({
+    url: detailURL,
+    html: MARKETPLACE_LISTING_DETAIL_HTML,
+    quickMessageDelayMs: 60,
+    quickMessageDebounceMs: 120,
+  });
+  try {
+    const { window, document, messages, clearRecordedEvents } = navEnv;
+    clearRecordedEvents();
+
+    const sendButton = document.getElementById("detail-message-send");
+    sendButton.addEventListener("click", (ev) => ev.preventDefault());
+
+    dispatchElementClick(window, sendButton);
+    window.history.pushState({}, "", "/marketplace/");
+    await wait(90);
+    assert.equal(
+      messages.openMessenger.length,
+      0,
+      "Navigating away from listing must cancel pending quick-message handoff"
+    );
+  } finally {
+    navEnv.cleanup();
+  }
+
+  // 2. Navigating to a different listing item cancels pending handoff.
+  const otherItemEnv = createRuntimeEnv({
+    url: detailURL,
+    html: MARKETPLACE_LISTING_DETAIL_HTML,
+    quickMessageDelayMs: 60,
+    quickMessageDebounceMs: 120,
+  });
+  try {
+    const { window, document, messages, clearRecordedEvents } = otherItemEnv;
+    clearRecordedEvents();
+
+    const sendButton = document.getElementById("detail-message-send");
+    sendButton.addEventListener("click", (ev) => ev.preventDefault());
+
+    dispatchElementClick(window, sendButton);
+    window.history.pushState({}, "", "/marketplace/item/999999999/");
+    await wait(90);
+    assert.equal(
+      messages.openMessenger.length,
+      0,
+      "Navigating to a different listing must cancel pending quick-message handoff"
+    );
+  } finally {
+    otherItemEnv.cleanup();
+  }
+
+  // 3. Calling destroy() before delay completes cancels pending handoff cleanly.
+  const destroyEnv = createRuntimeEnv({
+    url: detailURL,
+    html: MARKETPLACE_LISTING_DETAIL_HTML,
+    quickMessageDelayMs: 60,
+    quickMessageDebounceMs: 120,
+  });
+  try {
+    const { window, document, messages, clearRecordedEvents } = destroyEnv;
+    clearRecordedEvents();
+
+    const sendButton = document.getElementById("detail-message-send");
+    sendButton.addEventListener("click", (ev) => ev.preventDefault());
+
+    dispatchElementClick(window, sendButton);
+    window.__marketplaceRuntime.destroy();
+    await wait(90);
+    assert.equal(
+      messages.openMessenger.length,
+      0,
+      "destroy() must cancel pending quick-message handoff"
+    );
+  } finally {
+    destroyEnv.cleanup();
+  }
+});

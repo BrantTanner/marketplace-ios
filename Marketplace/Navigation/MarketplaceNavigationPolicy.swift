@@ -28,6 +28,16 @@ struct MarketplaceNavigationPolicy: Equatable, Sendable {
         "fbshareextension",
     ]
 
+    private static let messengerAppSchemes: Set<String> = [
+        "fb-messenger",
+        "fb-messenger-public",
+    ]
+
+    private static let messengerRootDomains: [String] = [
+        "m.me",
+        "messenger.com",
+    ]
+
     private static let facebookWebRootDomains: [String] = [
         "facebook.com",
         "fb.com",
@@ -38,6 +48,12 @@ struct MarketplaceNavigationPolicy: Equatable, Sendable {
         "fbsbx.com",
         "facebook.net",
         "akamaihd.net",
+    ]
+
+    private static let messengerFacebookPathPrefixes: [String] = [
+        "/marketplace/inbox",
+        "/messages",
+        "/messaging",
     ]
 
     private static let blockedMarketplacePathPrefixes: [String] = [
@@ -110,6 +126,12 @@ struct MarketplaceNavigationPolicy: Equatable, Sendable {
             return .block
         }
 
+        // Route Messenger deep-link schemes in every frame so probes and redirects
+        // consistently hand off to the standalone Messenger app.
+        if Self.messengerAppSchemes.contains(scheme) {
+            return .openMessenger
+        }
+
         // Allow all non-main-frame subframes (e.g. auth widgets, CAPTCHA, CDN frames).
         if !context.isMainFrame {
             return .allow
@@ -126,6 +148,10 @@ struct MarketplaceNavigationPolicy: Equatable, Sendable {
 
         guard let host = url.host?.lowercased(), !host.isEmpty else {
             return .block
+        }
+
+        if Self.isMessengerHost(host) {
+            return .openMessenger
         }
 
         if Self.isFacebookInfrastructureHost(host) {
@@ -152,6 +178,10 @@ struct MarketplaceNavigationPolicy: Equatable, Sendable {
                 return classify(unwrappedContext, shimDepth: shimDepth + 1)
             }
 
+            if Self.path(normalizedPath, matchesAnyPrefix: Self.messengerFacebookPathPrefixes) {
+                return .openMessenger
+            }
+
             if Self.path(normalizedPath, matchesAnyPrefix: Self.blockedMarketplacePathPrefixes) {
                 return .redirectToMarketplace
             }
@@ -168,6 +198,10 @@ struct MarketplaceNavigationPolicy: Equatable, Sendable {
         }
 
         return context.isUserInitiated ? .openExternalSafari(url) : .block
+    }
+
+    private static func isMessengerHost(_ host: String) -> Bool {
+        messengerRootDomains.contains { matchesDomain(host, rootDomain: $0) }
     }
 
     private static func isFacebookWebHost(_ host: String) -> Bool {

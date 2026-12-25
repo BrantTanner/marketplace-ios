@@ -79,6 +79,9 @@ struct MarketplaceWebView: UIViewRepresentable {
                 externalURLOpener: externalURLOpener,
                 onAllowedURLChange: { [weak store] url in
                     store?.updateCurrentURL(url)
+                },
+                onMessengerUnavailable: { [weak store] in
+                    store?.showToast(MarketplaceConfig.missingMessengerToastMessage)
                 }
             )
             self.webRuntimeBridge = WebRuntimeBridge()
@@ -104,6 +107,11 @@ struct MarketplaceWebView: UIViewRepresentable {
             if let store {
                 self.navigationController.onAllowedURLChange = { [weak store] url in
                     store?.updateCurrentURL(url)
+                }
+                if self.navigationController.onMessengerUnavailable == nil {
+                    self.navigationController.onMessengerUnavailable = { [weak store] in
+                        store?.showToast(MarketplaceConfig.missingMessengerToastMessage)
+                    }
                 }
             }
             super.init()
@@ -185,6 +193,9 @@ struct MarketplaceWebView: UIViewRepresentable {
 
             case .filtersStateChanged(let isOpen):
                 store?.setFiltersDrawerOpen(isOpen)
+
+            case .openMessenger:
+                navigationController.openMessenger()
             }
         }
 

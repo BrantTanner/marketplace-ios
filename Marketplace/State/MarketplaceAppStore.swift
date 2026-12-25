@@ -64,6 +64,7 @@ final class MarketplaceAppStore: ObservableObject {
     ]
 
     private static let savedRoutePrefix = "/marketplace/you/saved"
+    static let defaultToastDuration: TimeInterval = 3.2
 
     let config: MarketplaceConfig
 
@@ -76,6 +77,9 @@ final class MarketplaceAppStore: ObservableObject {
     @Published var isDiagnosticsPresented: Bool = false
 
     private let commandSubject = PassthroughSubject<WebViewCommand, Never>()
+    private let messengerLauncher: MessengerLauncher
+    private var toastDismissTask: Task<Void, Never>?
+    private var toastGeneration: UInt64 = 0
 
     var commands: AnyPublisher<WebViewCommand, Never> {
         commandSubject.eraseToAnyPublisher()
@@ -85,10 +89,17 @@ final class MarketplaceAppStore: ObservableObject {
         isLoading || (loadingProgress > 0.0 && loadingProgress < 1.0)
     }
 
-    init(config: MarketplaceConfig = MarketplaceConfig()) {
+    init(
+        config: MarketplaceConfig = MarketplaceConfig(),
+        externalURLOpener: ExternalURLOpening = SystemExternalURLOpener()
+    ) {
         self.config = config
         self.currentURL = config.initialURL
         self.activeTab = Self.routeTab(for: config.initialURL)
+        self.messengerLauncher = MessengerLauncher(externalURLOpener: externalURLOpener)
+        self.messengerLauncher.onUnavailable = { [weak self] in
+            self?.showToast(MarketplaceConfig.missingMessengerToastMessage)
+        }
     }
 
     func selectTab(_ tab: MarketplaceTab) {
@@ -106,6 +117,47 @@ final class MarketplaceAppStore: ObservableObject {
 
     func reload() {
         commandSubject.send(.reload)
+    }
+
+    func openMessenger(completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        messengerLauncher.openMessenger(completion: completion)
+    }
+
+    func showToast(
+        _ message: String,
+        duration: TimeInterval = MarketplaceAppStore.defaultToastDuration
+    ) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            dismissToast()
+            return
+        }
+
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        toastGeneration &+= 1
+        let generation = toastGeneration
+        toastMessage = trimmed
+
+        guard duration > 0 else { return }
+
+        let clampedSeconds = min(duration, 3600.0)
+        let nanoseconds = UInt64((clampedSeconds * 1_000_000_000.0).rounded())
+        toastDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled, let self, self.toastGeneration == generation else {
+                return
+            }
+            self.toastDismissTask = nil
+            self.toastMessage = nil
+        }
+    }
+
+    func dismissToast() {
+        toastGeneration &+= 1
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        toastMessage = nil
     }
 
     func updateCurrentURL(_ url: URL?) {
@@ -191,9 +243,9 @@ final class MarketplaceAppStore: ObservableObject {
         commandSubject.send(.setFiltersDrawerOpen(nextOpenState))
     }
 
-    // Reserved for Ticket #8: standalone Facebook Messenger app handoff.
     private func handleMessengerTabSelection() {
         syncActiveTab()
+        openMessenger()
     }
 
     private func syncActiveTab() {

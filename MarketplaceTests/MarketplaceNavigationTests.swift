@@ -296,6 +296,139 @@ final class MarketplaceNavigationTests: XCTestCase {
         )
     }
 
+    // MARK: - Policy Classification: Standalone Messenger Handoff (Ticket #8)
+
+    func testPolicyRoutesMessengerSchemesDomainsFacebookPathsAndShimsToMessenger() {
+        // 1. Messenger app deep-link schemes route to Messenger in both main-frame and subframe contexts.
+        let messengerSchemes = [
+            "fb-messenger://",
+            "fb-messenger://user-thread/123456789",
+            "FB-MESSENGER://share",
+            "fb-messenger-public://",
+            "fb-messenger-public://user-thread/987654321",
+            "FB-MESSENGER-PUBLIC://open",
+        ]
+        for rawURL in messengerSchemes {
+            let url = makeURL(rawURL)
+            XCTAssertEqual(
+                policy.classify(url, isMainFrame: true, isUserInitiated: true),
+                .openMessenger,
+                "Expected main-frame user tap on \(rawURL) to open Messenger"
+            )
+            XCTAssertEqual(
+                policy.classify(url, isMainFrame: true, isUserInitiated: false),
+                .openMessenger,
+                "Expected main-frame redirect on \(rawURL) to open Messenger"
+            )
+            XCTAssertEqual(
+                policy.classify(url, isMainFrame: false, isUserInitiated: false),
+                .openMessenger,
+                "Expected subframe probe on \(rawURL) to open Messenger"
+            )
+        }
+
+        // 2. Messenger domains (m.me and messenger.com + subdomains) route to Messenger regardless of user initiation.
+        let messengerDomains = [
+            "https://m.me/alex.seller",
+            "http://m.me/alex.seller?ref=marketplace",
+            "https://www.m.me/alex.seller",
+            "https://messenger.com/",
+            "https://www.messenger.com/t/1234567890/",
+            "https://m.messenger.com/t/987654321/",
+            "http://www.messenger.com/marketplace/t/42",
+        ]
+        for rawURL in messengerDomains {
+            let url = makeURL(rawURL)
+            XCTAssertEqual(
+                policy.classify(url, isMainFrame: true, isUserInitiated: true),
+                .openMessenger,
+                "Expected user tap on \(rawURL) to open Messenger"
+            )
+            XCTAssertEqual(
+                policy.classify(url, isMainFrame: true, isUserInitiated: false),
+                .openMessenger,
+                "Expected non-user-initiated load on \(rawURL) to open Messenger"
+            )
+        }
+
+        // Spoofed Messenger lookalike hosts must not match Messenger domains.
+        let spoofedMessengerHost = makeURL("https://evil-m.me/chat")
+        let spoofedMessengerCom = makeURL("https://notmessenger.com/t/123")
+        XCTAssertEqual(
+            policy.classify(spoofedMessengerHost, isMainFrame: true, isUserInitiated: true),
+            .openExternalSafari(spoofedMessengerHost)
+        )
+        XCTAssertEqual(
+            policy.classify(spoofedMessengerCom, isMainFrame: true, isUserInitiated: false),
+            .block
+        )
+
+        // 3. Facebook web messaging paths route to Messenger with boundary-safe matching.
+        let facebookMessengerPaths = [
+            "https://www.facebook.com/marketplace/inbox",
+            "https://www.facebook.com/marketplace/inbox/",
+            "https://m.facebook.com/marketplace/inbox/t/123456/",
+            "https://web.facebook.com/MARKETPLACE/INBOX?ref=nav",
+            "https://www.facebook.com//marketplace//inbox//",
+            "https://www.facebook.com/messages",
+            "https://www.facebook.com/messages/",
+            "https://www.facebook.com/messages/t/987654321/",
+            "https://m.facebook.com/messages/new/",
+            "https://www.facebook.com/messaging",
+            "https://www.facebook.com/messaging/thread/555/",
+        ]
+        for rawURL in facebookMessengerPaths {
+            let url = makeURL(rawURL)
+            XCTAssertEqual(
+                policy.classify(url, isMainFrame: true, isUserInitiated: true),
+                .openMessenger,
+                "Expected Facebook messaging path \(rawURL) to open Messenger"
+            )
+            XCTAssertEqual(
+                policy.classify(url, isMainFrame: true, isUserInitiated: false),
+                .openMessenger,
+                "Expected non-user-initiated Facebook messaging path \(rawURL) to open Messenger"
+            )
+        }
+
+        // Lookalike paths must not falsely match Messenger prefixes.
+        XCTAssertEqual(
+            policy.classify(makeURL("https://www.facebook.com/messages-help"), isMainFrame: true, isUserInitiated: true),
+            .redirectToMarketplace
+        )
+        XCTAssertEqual(
+            policy.classify(makeURL("https://www.facebook.com/messagingfake"), isMainFrame: true, isUserInitiated: true),
+            .redirectToMarketplace
+        )
+        XCTAssertNotEqual(
+            policy.classify(makeURL("https://www.facebook.com/marketplace/inboxfake"), isMainFrame: true, isUserInitiated: true),
+            .openMessenger
+        )
+
+        // 4. Outbound Facebook link shims pointing to any Messenger target unwrap to .openMessenger.
+        let shimmedMessengerURLs = [
+            "https://l.facebook.com/l.php?u=fb-messenger%3A%2F%2Fuser-thread%2F123&h=AT0m1",
+            "https://l.facebook.com/l.php?u=fb-messenger-public%3A%2F%2Fuser-thread%2F456&h=AT0m2",
+            "https://l.facebook.com/l.php?u=https%3A%2F%2Fm.me%2Fseller.name&h=AT0m3",
+            "https://lm.facebook.com/l.php?u=https%3A%2F%2Fwww.messenger.com%2Ft%2F999&h=AT0m4",
+            "https://l.facebook.com/l.php?u=https%3A%2F%2Fwww.facebook.com%2Fmarketplace%2Finbox&h=AT0m5",
+            "https://l.facebook.com/l.php?u=https%3A%2F%2Fwww.facebook.com%2Fmessages%2Ft%2F777&h=AT0m6",
+            "https://l.facebook.com/l.php?u=https%3A%2F%2Fwww.facebook.com%2Fmessaging%2Fthread%2F888&h=AT0m7",
+        ]
+        for rawURL in shimmedMessengerURLs {
+            XCTAssertEqual(
+                policy.classify(makeURL(rawURL), isMainFrame: true, isUserInitiated: true),
+                .openMessenger,
+                "Expected shimmed Messenger link \(rawURL) to open Messenger"
+            )
+            XCTAssertEqual(
+                policy.classify(makeURL(rawURL), isMainFrame: true, isUserInitiated: false),
+                .openMessenger,
+                "Expected non-user-initiated shimmed Messenger link \(rawURL) to open Messenger"
+            )
+        }
+    }
+
     // MARK: - Native App Controller Seam: Main-Frame Navigation Decisions
 
     func testControllerEnforcesMainFrameNavigationDecisions() {
@@ -526,6 +659,109 @@ final class MarketplaceNavigationTests: XCTestCase {
         XCTAssertEqual(webView.loadedRequests.count, 4)
     }
 
+    func testControllerLaunchesMessengerWithFallbackUnavailableCallbackAndKVOSuppression() {
+        let loader = MockWebViewLoader()
+        let externalOpener = RecordingExternalURLOpener()
+        var unavailableCount = 0
+        let controller = MarketplaceNavigationController(
+            config: MarketplaceConfig(),
+            externalURLOpener: externalOpener,
+            onMessengerUnavailable: {
+                unavailableCount += 1
+            }
+        )
+
+        // 1. Primary fb-messenger:// succeeds -> does not try fallback or report unavailable.
+        externalOpener.openHandler = { url in
+            url == MarketplaceConfig.messengerAppURL
+        }
+        let inboxPolicy = controller.decidePolicy(
+            for: NavigationRequestContext(
+                url: makeURL("https://www.facebook.com/marketplace/inbox"),
+                isMainFrame: true,
+                isUserInitiated: true
+            ),
+            in: loader
+        )
+        XCTAssertEqual(inboxPolicy, .cancel)
+        XCTAssertTrue(loader.loadedRequests.isEmpty)
+        XCTAssertEqual(externalOpener.openedURLs, [MarketplaceConfig.messengerAppURL])
+        XCTAssertEqual(unavailableCount, 0)
+
+        // 2. Primary fails, fb-messenger-public:// succeeds -> tries both in order, no unavailable callback.
+        externalOpener.reset()
+        externalOpener.openHandler = { url in
+            url == MarketplaceConfig.messengerPublicAppURL
+        }
+        let mMePolicy = controller.decidePolicy(
+            for: NavigationRequestContext(
+                url: makeURL("https://m.me/alex.seller"),
+                isMainFrame: true,
+                isUserInitiated: true
+            ),
+            in: loader
+        )
+        XCTAssertEqual(mMePolicy, .cancel)
+        XCTAssertEqual(
+            externalOpener.openedURLs,
+            [MarketplaceConfig.messengerAppURL, MarketplaceConfig.messengerPublicAppURL]
+        )
+        XCTAssertEqual(unavailableCount, 0)
+
+        // 3. Both Messenger schemes fail -> invokes onMessengerUnavailable cleanly.
+        externalOpener.reset()
+        externalOpener.openHandler = { _ in false }
+        let subframeSchemePolicy = controller.decidePolicy(
+            for: NavigationRequestContext(
+                url: makeURL("fb-messenger://user-thread/123"),
+                isMainFrame: false,
+                isUserInitiated: false
+            ),
+            in: loader
+        )
+        XCTAssertEqual(subframeSchemePolicy, .cancel)
+        XCTAssertEqual(
+            externalOpener.openedURLs,
+            [MarketplaceConfig.messengerAppURL, MarketplaceConfig.messengerPublicAppURL]
+        )
+        XCTAssertEqual(unavailableCount, 1)
+
+        // 4. Popup request to messenger.com launches Messenger without loading in WebView.
+        externalOpener.reset()
+        externalOpener.openHandler = { url in
+            url == MarketplaceConfig.messengerAppURL
+        }
+        controller.handlePopupRequest(
+            NavigationRequestContext(
+                url: makeURL("https://www.messenger.com/t/999"),
+                isMainFrame: true,
+                isUserInitiated: true
+            ),
+            originalRequest: URLRequest(url: makeURL("https://www.messenger.com/t/999")),
+            in: loader
+        )
+        XCTAssertTrue(loader.loadedRequests.isEmpty)
+        XCTAssertEqual(externalOpener.openedURLs, [MarketplaceConfig.messengerAppURL])
+
+        // 5. KVO backstop on /messages/t/123 launches Messenger, redirects back to Marketplace, and suppresses duplicates.
+        externalOpener.reset()
+        let messagesURL = makeURL("https://www.facebook.com/messages/t/123")
+        controller.handleObservedURLChange(messagesURL, in: loader)
+        XCTAssertEqual(externalOpener.openedURLs, [MarketplaceConfig.messengerAppURL])
+        XCTAssertEqual(loader.loadedRequests.map(\.url), [MarketplaceConfig.marketplaceHomeURL])
+
+        // Duplicate KVO firing for the same URL is suppressed.
+        controller.handleObservedURLChange(messagesURL, in: loader)
+        XCTAssertEqual(externalOpener.openedURLs.count, 1)
+        XCTAssertEqual(loader.loadedRequests.count, 1)
+
+        // Returning to an allowed Marketplace route clears suppression.
+        controller.handleObservedURLChange(MarketplaceConfig.marketplaceHomeURL, in: loader)
+        controller.handleObservedURLChange(messagesURL, in: loader)
+        XCTAssertEqual(externalOpener.openedURLs.count, 2)
+        XCTAssertEqual(loader.loadedRequests.count, 2)
+    }
+
     // MARK: - Helpers
 
     private func makeURL(_ string: String) -> URL {
@@ -550,10 +786,16 @@ private final class MockWebViewLoader: WebViewRequestLoading {
 
 private final class RecordingExternalURLOpener: ExternalURLOpening {
     @MainActor private(set) var openedURLs: [URL] = []
+    @MainActor var openHandler: ((URL) -> Bool)?
 
     @MainActor func open(_ url: URL, completion: (@MainActor @Sendable (Bool) -> Void)?) {
         openedURLs.append(url)
-        completion?(true)
+        let result = openHandler?(url) ?? true
+        completion?(result)
+    }
+
+    @MainActor func reset() {
+        openedURLs.removeAll()
     }
 }
 

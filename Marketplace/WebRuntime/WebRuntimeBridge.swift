@@ -5,12 +5,14 @@ enum WebRuntimeMessageName: String, CaseIterable, Equatable, Sendable {
     case routeChanged = "routeChanged"
     case blockedRoute = "blockedRoute"
     case filtersStateChanged = "filtersStateChanged"
+    case openMessenger = "openMessenger"
 }
 
 enum WebRuntimeMessage: Equatable, Sendable {
     case routeChanged(URL)
     case blockedRoute(url: URL?, rawURL: String?)
     case filtersStateChanged(Bool)
+    case openMessenger(source: String?)
 
     static func parse(name: String, body: Any) -> WebRuntimeMessage? {
         guard let messageName = WebRuntimeMessageName(rawValue: name) else {
@@ -38,6 +40,9 @@ enum WebRuntimeMessage: Equatable, Sendable {
                 return nil
             }
             return .filtersStateChanged(isOpen)
+
+        case .openMessenger:
+            return .openMessenger(source: extractSourceString(from: body))
         }
     }
 
@@ -45,6 +50,24 @@ enum WebRuntimeMessage: Equatable, Sendable {
         let candidate: String?
         if let dictionary = body as? [String: Any] {
             candidate = dictionary["url"] as? String
+        } else if let stringValue = body as? String {
+            candidate = stringValue
+        } else {
+            candidate = nil
+        }
+
+        guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func extractSourceString(from body: Any) -> String? {
+        let candidate: String?
+        if let dictionary = body as? [String: Any] {
+            candidate = dictionary["source"] as? String
         } else if let stringValue = body as? String {
             candidate = stringValue
         } else {

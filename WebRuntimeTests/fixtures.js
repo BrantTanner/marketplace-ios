@@ -29,6 +29,14 @@ const MARKETPLACE_BROWSE_HTML = `<!DOCTYPE html>
         <a id="sidebar-saved" href="/marketplace/you/saved">Saved</a>
         <a id="sidebar-buying" href="/marketplace/you/buying">Buying</a>
 
+        <!-- Marketplace Inbox & Messenger links (hidden in sidebar; routed to standalone Messenger) -->
+        <a id="sidebar-inbox" href="/marketplace/inbox"><span>Inbox</span></a>
+        <a id="sidebar-inbox-abs" href="https://www.facebook.com/marketplace/inbox/t/12345">Marketplace Inbox</a>
+        <a id="sidebar-messages" href="/messages/t/999888">Messages</a>
+        <a id="sidebar-messaging" href="/messaging/thread/777">Messaging</a>
+        <a id="sidebar-messenger-com" href="https://www.messenger.com/t/555">Messenger Web</a>
+        <a id="sidebar-m-me" href="https://m.me/alex.seller">Chat on m.me</a>
+
         <!-- v1 Selling-only links and prompts -->
         <a id="selling-create" href="/marketplace/create">Create new listing</a>
         <a id="selling-create-item" href="/marketplace/create/item"><span>Sell an item</span></a>
@@ -82,6 +90,24 @@ const MARKETPLACE_BROWSE_HTML = `<!DOCTYPE html>
             id="shimmed-deeplink-fb"
             href="https://l.facebook.com/l.php?u=fb%3A%2F%2Ffeed&h=AT0fb"
           >Shimmed Deep Link</a>
+          <a id="messenger-scheme-link" href="fb-messenger://user-thread/12345">Open Messenger App</a>
+          <a id="messenger-public-scheme-link" href="fb-messenger-public://user-thread/12345">Open Messenger Public</a>
+          <a
+            id="shimmed-m-me-link"
+            href="https://l.facebook.com/l.php?u=https%3A%2F%2Fm.me%2Fseller.handle&h=AT0mme"
+          >Shimmed m.me</a>
+          <a
+            id="shimmed-messenger-com-link"
+            href="https://lm.facebook.com/l.php?u=https%3A%2F%2Fwww.messenger.com%2Ft%2F999&h=AT0msg"
+          >Shimmed Messenger</a>
+          <a
+            id="shimmed-inbox-link"
+            href="https://l.facebook.com/l.php?u=https%3A%2F%2Fwww.facebook.com%2Fmarketplace%2Finbox&h=AT0inb"
+          >Shimmed Inbox</a>
+          <a
+            id="shimmed-messenger-scheme-link"
+            href="https://l.facebook.com/l.php?u=fb-messenger%3A%2F%2Fuser-thread%2F42&h=AT0fbm"
+          >Shimmed fb-messenger</a>
           <a id="ui-hash-anchor" href="#">More options</a>
           <a id="ui-js-anchor" href="javascript:void(0)">Save toggle</a>
         </article>
@@ -290,6 +316,10 @@ const MARKETPLACE_LISTING_DETAIL_HTML = `<!DOCTYPE html>
                 Alex Rivera · 4.9 (34 ratings)
               </a>
             </div>
+            <div id="detail-actions">
+              <button id="detail-save-btn" type="button" aria-label="Save">Save</button>
+              <button id="detail-share-btn" type="button" aria-label="Share">Share</button>
+            </div>
             <form id="detail-quick-message" aria-label="Send seller a message">
               <textarea id="detail-message-input" aria-label="Message to seller">Hi, is this still available?</textarea>
               <button id="detail-message-send" type="submit" aria-label="Send">Send</button>
@@ -348,6 +378,8 @@ const MARKETPLACE_FILTER_SIDEBAR_HTML = `<!DOCTYPE html>
         <div id="sidebar-primary-links">
           <a id="sidebar-browse-all" href="/marketplace/">Browse all</a>
           <a id="sidebar-saved-link" href="/marketplace/you/saved">Saved</a>
+          <a id="sidebar-inbox-link" href="/marketplace/inbox">Inbox</a>
+          <a id="sidebar-messages-link" href="/messages/">Messages</a>
           <a id="sidebar-create-selling" href="/marketplace/create">Create new listing</a>
         </div>
 

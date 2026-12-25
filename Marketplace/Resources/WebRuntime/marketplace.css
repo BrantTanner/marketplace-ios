@@ -1,5 +1,5 @@
 /*
- * Bundled Marketplace iOS Web Runtime Stylesheet (Tickets #5, #6 & #7)
+ * Bundled Marketplace iOS Web Runtime Stylesheet (Tickets #5, #6, #7 & #8)
  *
  * All hiding, mobile reflow, and slide-over filter drawer rules are strictly
  * scoped under `html.mp-layout-active`, which is omitted/removed automatically
@@ -143,6 +143,36 @@ html.mp-layout-active [aria-label*="Create new listing" i],
 html.mp-layout-active [aria-label="Seller dashboard"],
 html.mp-layout-active [data-pagelet="MarketplaceSellingPrompt"],
 html.mp-layout-active [data-pagelet="MarketplaceCreateListing"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ==========================================================================
+ * 4b. Marketplace Inbox & Messaging Links (Handled by Standalone Messenger)
+ *     Inline listing detail quick-message forms remain fully visible.
+ * ========================================================================== */
+
+html.mp-layout-active a[href^="/marketplace/inbox"],
+html.mp-layout-active a[href^="/messages"],
+html.mp-layout-active a[href^="/messaging"],
+html.mp-layout-active a[href^="https://www.facebook.com/marketplace/inbox"],
+html.mp-layout-active a[href^="https://www.facebook.com/messages"],
+html.mp-layout-active a[href^="https://www.facebook.com/messaging"],
+html.mp-layout-active a[href^="https://m.facebook.com/marketplace/inbox"],
+html.mp-layout-active a[href^="https://m.facebook.com/messages"],
+html.mp-layout-active a[href^="https://m.facebook.com/messaging"],
+html.mp-layout-active a[href^="https://web.facebook.com/marketplace/inbox"],
+html.mp-layout-active a[href^="https://web.facebook.com/messages"],
+html.mp-layout-active a[href^="https://web.facebook.com/messaging"],
+html.mp-layout-active a[href^="https://facebook.com/marketplace/inbox"],
+html.mp-layout-active a[href^="https://facebook.com/messages"],
+html.mp-layout-active a[href^="https://facebook.com/messaging"],
+html.mp-layout-active a[href^="https://www.messenger.com"],
+html.mp-layout-active a[href^="https://m.messenger.com"],
+html.mp-layout-active a[href^="https://messenger.com"],
+html.mp-layout-active a[href^="https://m.me"],
+html.mp-layout-active a[href^="https://www.m.me"] {
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;

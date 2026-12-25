@@ -10,7 +10,12 @@ struct ContentView: View {
         config: MarketplaceConfig = MarketplaceConfig(),
         externalURLOpener: ExternalURLOpening = SystemExternalURLOpener()
     ) {
-        _store = StateObject(wrappedValue: MarketplaceAppStore(config: config))
+        _store = StateObject(
+            wrappedValue: MarketplaceAppStore(
+                config: config,
+                externalURLOpener: externalURLOpener
+            )
+        )
         self.externalURLOpener = externalURLOpener
     }
 
@@ -37,6 +42,15 @@ struct ContentView: View {
                     isVisible: store.shouldShowLoadingProgress
                 )
             }
+            .overlay(alignment: .bottom) {
+                if let toastMessage = store.toastMessage {
+                    ToastBanner(message: toastMessage)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.22), value: store.toastMessage)
 
             MarketplaceBottomBar(
                 activeTab: store.activeTab,

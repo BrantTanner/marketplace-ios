@@ -60,11 +60,13 @@ final class MarketplaceWebRuntimeTests: XCTestCase {
         XCTAssertTrue(styleScript.source.contains("mp-layout-active"))
         XCTAssertTrue(styleScript.source.contains("data-mp-filter-sidebar"))
         XCTAssertTrue(styleScript.source.contains("data-mp-filter-backdrop"))
+        XCTAssertTrue(styleScript.source.contains("/marketplace/inbox"))
         XCTAssertTrue(runtimeScript.source.contains("__marketplaceRuntime"))
         XCTAssertTrue(runtimeScript.source.contains("routeChanged"))
         XCTAssertTrue(runtimeScript.source.contains("blockedRoute"))
         XCTAssertTrue(runtimeScript.source.contains("filtersStateChanged"))
         XCTAssertTrue(runtimeScript.source.contains("setFiltersDrawerOpen"))
+        XCTAssertTrue(runtimeScript.source.contains("openMessenger"))
     }
 
     // MARK: - Weak Script Message Handler Memory Safety
@@ -254,6 +256,111 @@ final class MarketplaceWebRuntimeTests: XCTestCase {
         XCTAssertEqual(store.activeTab, .browse)
     }
 
+    func testOpenMessengerBridgeParsingAndCoordinatorHandoffWithMissingAppToast() {
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(
+                name: "openMessenger",
+                body: ["source": "quick_message", "url": "https://www.facebook.com/marketplace/item/123/"]
+            ),
+            .openMessenger(source: "quick_message")
+        )
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "openMessenger", body: ["source": "link_click"]),
+            .openMessenger(source: "link_click")
+        )
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "openMessenger", body: "spa_route"),
+            .openMessenger(source: "spa_route")
+        )
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "openMessenger", body: [:]),
+            .openMessenger(source: nil)
+        )
+        XCTAssertEqual(
+            WebRuntimeMessage.parse(name: "openMessenger", body: ["source": "   "]),
+            .openMessenger(source: nil)
+        )
+
+        let config = MarketplaceConfig()
+        let externalOpener = RuntimeExternalURLOpener()
+        let store = MarketplaceAppStore(config: config, externalURLOpener: externalOpener)
+        let webView = RuntimeSpyWebView(frame: .zero, configuration: config.makeWebViewConfiguration())
+        let coordinator = MarketplaceWebView.Coordinator(
+            config: config,
+            store: store,
+            externalURLOpener: externalOpener
+        )
+
+        coordinator.attach(to: webView)
+        XCTAssertEqual(webView.loadedRequests.map(\.url), [MarketplaceConfig.marketplaceHomeURL])
+
+        // 1. openMessenger bridge message launches fb-messenger:// without redirecting the active listing.
+        externalOpener.openHandler = { url in
+            url == MarketplaceConfig.messengerAppURL
+        }
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.openMessenger.rawValue,
+            body: ["source": "quick_message", "url": "https://www.facebook.com/marketplace/item/555/"]
+        )
+        XCTAssertEqual(externalOpener.openedURLs, [MarketplaceConfig.messengerAppURL])
+        XCTAssertEqual(webView.loadedRequests.count, 1)
+        XCTAssertNil(store.toastMessage)
+
+        // 2. When fb-messenger:// fails, falls back to fb-messenger-public:// without toast.
+        externalOpener.reset()
+        externalOpener.openHandler = { url in
+            url == MarketplaceConfig.messengerPublicAppURL
+        }
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.openMessenger.rawValue,
+            body: ["source": "link_click", "url": "https://m.me/alex.seller"]
+        )
+        XCTAssertEqual(
+            externalOpener.openedURLs,
+            [MarketplaceConfig.messengerAppURL, MarketplaceConfig.messengerPublicAppURL]
+        )
+        XCTAssertNil(store.toastMessage)
+
+        // 3. When neither Messenger scheme is installed, displays missing-Messenger toast.
+        externalOpener.reset()
+        externalOpener.openHandler = { _ in false }
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.openMessenger.rawValue,
+            body: ["source": "quick_message", "url": "https://www.facebook.com/marketplace/item/555/"]
+        )
+        XCTAssertEqual(
+            externalOpener.openedURLs,
+            [MarketplaceConfig.messengerAppURL, MarketplaceConfig.messengerPublicAppURL]
+        )
+        XCTAssertEqual(store.toastMessage, MarketplaceConfig.missingMessengerToastMessage)
+        store.dismissToast()
+
+        // 4. Defensive check: routeChanged carrying /marketplace/inbox launches Messenger and redirects home.
+        externalOpener.reset()
+        externalOpener.openHandler = { url in
+            url == MarketplaceConfig.messengerAppURL
+        }
+        let previousURL = store.currentURL
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.routeChanged.rawValue,
+            body: ["url": "https://www.facebook.com/marketplace/inbox"]
+        )
+        XCTAssertEqual(store.currentURL, previousURL)
+        XCTAssertEqual(externalOpener.openedURLs, [MarketplaceConfig.messengerAppURL])
+        XCTAssertEqual(webView.loadedRequests.count, 2)
+        XCTAssertEqual(webView.loadedRequests.last?.url, MarketplaceConfig.marketplaceHomeURL)
+
+        // 5. Detaching ignores subsequent openMessenger messages cleanly.
+        externalOpener.reset()
+        coordinator.detach()
+        coordinator.webRuntimeBridge.receive(
+            name: WebRuntimeMessageName.openMessenger.rawValue,
+            body: ["source": "quick_message"]
+        )
+        XCTAssertTrue(externalOpener.openedURLs.isEmpty)
+        XCTAssertNil(store.toastMessage)
+    }
+
     // MARK: - Helpers
 
     private func makeURL(_ string: String) -> URL {
@@ -279,5 +386,20 @@ private final class RuntimeSpyWebView: WKWebView {
     override func load(_ request: URLRequest) -> WKNavigation? {
         loadedRequests.append(request)
         return nil
+    }
+}
+
+private final class RuntimeExternalURLOpener: ExternalURLOpening {
+    @MainActor private(set) var openedURLs: [URL] = []
+    @MainActor var openHandler: ((URL) -> Bool)?
+
+    @MainActor func open(_ url: URL, completion: (@MainActor @Sendable (Bool) -> Void)?) {
+        openedURLs.append(url)
+        let result = openHandler?(url) ?? true
+        completion?(result)
+    }
+
+    @MainActor func reset() {
+        openedURLs.removeAll()
     }
 }

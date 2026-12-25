@@ -1,5 +1,5 @@
 /*
- * Bundled Marketplace iOS Web Runtime Script (Tickets #5, #6 & #7)
+ * Bundled Marketplace iOS Web Runtime Script (Tickets #5, #6, #7 & #8)
  *
  * Injected at document start (main frame only) from the local app bundle with
  * zero remote script loading.
@@ -14,9 +14,12 @@
  *   4. Bidirectional native-synced filter drawer state (`filtersStateChanged`,
  *      backdrop dismiss, and category-selection auto-close).
  *   5. Client-side SPA route guardrails (`history.pushState`, `history.replaceState`,
- *      `popstate`, and capturing anchor click interception).
- *   6. Structured native bridge notifications (`routeChanged`, `blockedRoute`,
- *      `filtersStateChanged`).
+ *      `popstate`, and capturing anchor click interception) including standalone
+ *      Messenger route handoff.
+ *   6. Listing detail quick-message Send / Enter debounced handoff (~950 ms)
+ *      to standalone Messenger after thread creation.
+ *   7. Structured native bridge notifications (`routeChanged`, `blockedRoute`,
+ *      `filtersStateChanged`, `openMessenger`).
  */
 (function initMarketplaceWebRuntime(win, doc) {
   "use strict";
@@ -41,6 +44,8 @@
   var MANAGED_VIEWPORT_ATTR = "data-mp-managed-viewport";
   var TAG_THROTTLE_MS = 50;
   var MAX_LINK_SHIM_DEPTH = 3;
+  var DEFAULT_QUICK_MESSAGE_HANDOFF_DELAY_MS = 950;
+  var DEFAULT_QUICK_MESSAGE_DEBOUNCE_MS = 2500;
 
   var FILTER_TAG_ATTRS = [FILTER_SIDEBAR_ATTR];
 
@@ -74,6 +79,13 @@
     fbshareextension: true,
   };
 
+  var MESSENGER_APP_SCHEMES = {
+    "fb-messenger": true,
+    "fb-messenger-public": true,
+  };
+
+  var MESSENGER_ROOT_DOMAINS = ["m.me", "messenger.com"];
+
   var FACEBOOK_WEB_ROOT_DOMAINS = ["facebook.com", "fb.com"];
 
   var FACEBOOK_INFRASTRUCTURE_DOMAINS = [
@@ -81,6 +93,12 @@
     "fbsbx.com",
     "facebook.net",
     "akamaihd.net",
+  ];
+
+  var MESSENGER_FACEBOOK_PATH_PREFIXES = [
+    "/marketplace/inbox",
+    "/messages",
+    "/messaging",
   ];
 
   var BLOCKED_MARKETPLACE_PATH_PREFIXES = [
@@ -118,6 +136,20 @@
       ? win.__marketplaceRuntimeConfig
       : {};
 
+  var quickMessageDelayMs =
+    typeof externalConfig.quickMessageDelayMs === "number" &&
+    isFinite(externalConfig.quickMessageDelayMs) &&
+    externalConfig.quickMessageDelayMs >= 0
+      ? externalConfig.quickMessageDelayMs
+      : DEFAULT_QUICK_MESSAGE_HANDOFF_DELAY_MS;
+
+  var quickMessageDebounceMs =
+    typeof externalConfig.quickMessageDebounceMs === "number" &&
+    isFinite(externalConfig.quickMessageDebounceMs) &&
+    externalConfig.quickMessageDebounceMs >= 0
+      ? externalConfig.quickMessageDebounceMs
+      : DEFAULT_QUICK_MESSAGE_DEBOUNCE_MS;
+
   var state = {
     layoutEnabled:
       typeof externalConfig.layoutEnabled === "boolean"
@@ -133,6 +165,15 @@
 
   function matchesDomain(host, rootDomain) {
     return host === rootDomain || host.endsWith("." + rootDomain);
+  }
+
+  function isMessengerHost(host) {
+    for (var i = 0; i < MESSENGER_ROOT_DOMAINS.length; i += 1) {
+      if (matchesDomain(host, MESSENGER_ROOT_DOMAINS[i])) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function isFacebookWebHost(host) {
@@ -249,6 +290,16 @@
       };
     }
 
+    if (MESSENGER_APP_SCHEMES[scheme]) {
+      return {
+        action: "openMessenger",
+        url: parsed.href,
+        reason: "messenger_app_scheme",
+        isAuthRoute: false,
+        isMarketplaceLayoutRoute: false,
+      };
+    }
+
     if (scheme === "about") {
       var loweredAbout = parsed.href.toLowerCase();
       var allowedAbout =
@@ -293,6 +344,16 @@
       };
     }
 
+    if (isMessengerHost(host)) {
+      return {
+        action: "openMessenger",
+        url: parsed.href,
+        reason: "messenger_domain",
+        isAuthRoute: false,
+        isMarketplaceLayoutRoute: false,
+      };
+    }
+
     if (isFacebookInfrastructureHost(host)) {
       return {
         action: "allow",
@@ -327,6 +388,16 @@
           };
         }
         return classifyURL(unwrappedURL, base, depth + 1);
+      }
+
+      if (pathMatchesAnyPrefix(normalizedPath, MESSENGER_FACEBOOK_PATH_PREFIXES)) {
+        return {
+          action: "openMessenger",
+          url: parsed.href,
+          reason: "messenger_web_route",
+          isAuthRoute: false,
+          isMarketplaceLayoutRoute: false,
+        };
       }
 
       if (pathMatchesAnyPrefix(normalizedPath, BLOCKED_MARKETPLACE_PATH_PREFIXES)) {
@@ -420,6 +491,13 @@
   function emitFiltersStateChanged(isOpen) {
     postNativeMessage("filtersStateChanged", {
       isOpen: Boolean(isOpen),
+    });
+  }
+
+  function emitOpenMessenger(source, url) {
+    postNativeMessage("openMessenger", {
+      source: String(source || "route"),
+      url: String(url || (win.location && win.location.href) || ""),
     });
   }
 
@@ -1744,6 +1822,423 @@
     return shouldActivate;
   }
 
+  // ==========================================================================
+  // Listing Detail Quick-Message Auto-Handoff (~950 ms + Debounce Guard)
+  // ==========================================================================
+
+  var quickMessageState = {
+    timerId: null,
+    scheduledURL: null,
+    lastTriggeredAt: 0,
+  };
+
+  function cancelPendingQuickMessageHandoff(resetDebounce) {
+    if (quickMessageState.timerId !== null) {
+      win.clearTimeout(quickMessageState.timerId);
+      quickMessageState.timerId = null;
+    }
+    quickMessageState.scheduledURL = null;
+    if (resetDebounce) {
+      quickMessageState.lastTriggeredAt = 0;
+    }
+  }
+
+  function handlePossibleRouteExitForQuickMessage(nextURL) {
+    if (
+      quickMessageState.timerId === null &&
+      quickMessageState.scheduledURL === null
+    ) {
+      return;
+    }
+    if (!isListingDetailRoute(nextURL)) {
+      cancelPendingQuickMessageHandoff(true);
+      return;
+    }
+    var scheduledItemID = extractListingItemID(quickMessageState.scheduledURL);
+    var nextItemID = extractListingItemID(nextURL);
+    if (scheduledItemID && nextItemID && scheduledItemID !== nextItemID) {
+      cancelPendingQuickMessageHandoff(true);
+    }
+  }
+
+  function isElementDisabled(el) {
+    if (!el || el.nodeType !== 1) {
+      return true;
+    }
+    if (el.disabled === true || el.hasAttribute("disabled")) {
+      return true;
+    }
+    var ariaDisabled = (el.getAttribute("aria-disabled") || "")
+      .trim()
+      .toLowerCase();
+    if (ariaDisabled === "true") {
+      return true;
+    }
+    if (
+      typeof el.closest === "function" &&
+      el.closest('[disabled], [aria-disabled="true"]')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isSearchLikeInput(el) {
+    if (!el || el.nodeType !== 1) {
+      return true;
+    }
+    if (typeof el.closest === "function" && el.closest('[role="search"]')) {
+      return true;
+    }
+    var inputType = (el.getAttribute("type") || "").trim().toLowerCase();
+    if (inputType === "search") {
+      return true;
+    }
+    var hint = (
+      (el.getAttribute("aria-label") || "") +
+      " " +
+      (el.getAttribute("placeholder") || "")
+    )
+      .trim()
+      .toLowerCase();
+    return /\bsearch\b/.test(hint);
+  }
+
+  function isQuickMessageInput(el) {
+    if (!el || el.nodeType !== 1) {
+      return false;
+    }
+    if (
+      isExcludedNavigationOrBanner(el) ||
+      isChatOrPopupRegion(el) ||
+      isElementDisabled(el) ||
+      el.readOnly === true ||
+      isSearchLikeInput(el)
+    ) {
+      return false;
+    }
+    var tag = el.tagName;
+    if (tag === "TEXTAREA") {
+      return true;
+    }
+    if (tag === "INPUT") {
+      var inputType = (el.getAttribute("type") || "").trim().toLowerCase();
+      return inputType === "" || inputType === "text";
+    }
+    return (
+      el.getAttribute("contenteditable") === "true" ||
+      el.isContentEditable === true
+    );
+  }
+
+  function getQuickMessageInputText(el) {
+    if (!el) {
+      return "";
+    }
+    if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+      return String(el.value || "").trim();
+    }
+    return String(el.textContent || "").trim();
+  }
+
+  function isQuickMessageSendLabel(raw) {
+    var text = String(raw || "")
+      .trim()
+      .toLowerCase();
+    return (
+      text === "send" ||
+      text === "send message" ||
+      text === "send seller a message"
+    );
+  }
+
+  function isExplicitNonSendLabel(raw) {
+    var text = String(raw || "")
+      .trim()
+      .toLowerCase();
+    return /\b(save|saved|share|close|cancel|clear|back|next|previous|report|follow|hide|more|filter|search)\b/.test(
+      text
+    );
+  }
+
+  function isQuickMessageSendControl(el) {
+    if (!el || el.nodeType !== 1) {
+      return false;
+    }
+    if (
+      isExcludedNavigationOrBanner(el) ||
+      isChatOrPopupRegion(el) ||
+      isElementDisabled(el)
+    ) {
+      return false;
+    }
+    if (typeof el.closest === "function" && el.closest('[role="search"]')) {
+      return false;
+    }
+
+    var tag = el.tagName;
+    var role = (el.getAttribute("role") || "").trim().toLowerCase();
+    var isButtonLike =
+      tag === "BUTTON" ||
+      role === "button" ||
+      (tag === "INPUT" &&
+        (el.getAttribute("type") || "").trim().toLowerCase() === "submit");
+    if (!isButtonLike) {
+      return false;
+    }
+
+    var ariaLabel = (el.getAttribute("aria-label") || "").trim();
+    var text = (el.textContent || "").trim();
+    var inputVal = tag === "INPUT" ? (el.value || "").trim() : "";
+
+    if (
+      isQuickMessageSendLabel(ariaLabel) ||
+      isQuickMessageSendLabel(text) ||
+      isQuickMessageSendLabel(inputVal)
+    ) {
+      return true;
+    }
+
+    var isFormSubmit =
+      ((tag === "BUTTON" &&
+        ((el.getAttribute("type") || "submit").trim().toLowerCase() ===
+          "submit")) ||
+        (tag === "INPUT" &&
+          (el.getAttribute("type") || "").trim().toLowerCase() === "submit")) &&
+      typeof el.closest === "function" &&
+      Boolean(el.closest("form"));
+
+    if (
+      isFormSubmit &&
+      !isExplicitNonSendLabel(ariaLabel) &&
+      !isExplicitNonSendLabel(text) &&
+      !isExplicitNonSendLabel(inputVal)
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function findQuickMessageInputsInContainer(container) {
+    var results = [];
+    if (!container || typeof container.querySelectorAll !== "function") {
+      return results;
+    }
+    var candidates = container.querySelectorAll(
+      'textarea, input, [contenteditable="true"]'
+    );
+    for (var i = 0; i < candidates.length; i += 1) {
+      if (isQuickMessageInput(candidates[i])) {
+        results.push(candidates[i]);
+      }
+    }
+    return results;
+  }
+
+  function findAssociatedQuickMessageInputsForSend(sendControl) {
+    if (!sendControl) {
+      return [];
+    }
+    var form =
+      typeof sendControl.closest === "function"
+        ? sendControl.closest("form")
+        : null;
+    if (form) {
+      var formInputs = findQuickMessageInputsInContainer(form);
+      if (formInputs.length > 0) {
+        return formInputs;
+      }
+    }
+
+    var detailInfoBoundary =
+      typeof sendControl.closest === "function"
+        ? sendControl.closest('[data-mp-detail-info="true"]')
+        : null;
+    var cursor = sendControl.parentElement;
+    var depth = 0;
+    while (
+      cursor &&
+      cursor !== doc.body &&
+      cursor !== doc.documentElement &&
+      cursor.getAttribute("role") !== "main" &&
+      cursor.getAttribute("data-mp-detail-layout") !== "true" &&
+      depth < 6
+    ) {
+      var inputs = findQuickMessageInputsInContainer(cursor);
+      if (inputs.length > 0) {
+        return inputs;
+      }
+      if (detailInfoBoundary && cursor === detailInfoBoundary) {
+        break;
+      }
+      cursor = cursor.parentElement;
+      depth += 1;
+    }
+    return [];
+  }
+
+  function containerHasQuickMessageContext(inputEl) {
+    if (!inputEl) {
+      return false;
+    }
+    var ownHint = (
+      (inputEl.getAttribute("aria-label") || "") +
+      " " +
+      (inputEl.getAttribute("placeholder") || "")
+    )
+      .trim()
+      .toLowerCase();
+    if (/\b(message|seller|available)\b/.test(ownHint)) {
+      return true;
+    }
+
+    var form =
+      typeof inputEl.closest === "function" ? inputEl.closest("form") : null;
+    if (form) {
+      var formLabel = (form.getAttribute("aria-label") || "").toLowerCase();
+      if (/\b(message|seller)\b/.test(formLabel)) {
+        return true;
+      }
+      var formControls = form.querySelectorAll(
+        'button, [role="button"], input[type="submit"]'
+      );
+      for (var f = 0; f < formControls.length; f += 1) {
+        if (isQuickMessageSendControl(formControls[f])) {
+          return true;
+        }
+      }
+    }
+
+    var cursor = inputEl.parentElement;
+    var depth = 0;
+    while (
+      cursor &&
+      cursor !== doc.body &&
+      cursor !== doc.documentElement &&
+      cursor.getAttribute("role") !== "main" &&
+      cursor.getAttribute("data-mp-detail-layout") !== "true" &&
+      depth < 6
+    ) {
+      var containerLabel = (
+        cursor.getAttribute("aria-label") || ""
+      ).toLowerCase();
+      if (/\b(message|seller)\b/.test(containerLabel)) {
+        return true;
+      }
+      var controls = cursor.querySelectorAll(
+        'button, [role="button"], input[type="submit"]'
+      );
+      for (var i = 0; i < controls.length; i += 1) {
+        if (isQuickMessageSendControl(controls[i])) {
+          return true;
+        }
+      }
+      cursor = cursor.parentElement;
+      depth += 1;
+    }
+    return false;
+  }
+
+  function scheduleQuickMessageHandoff() {
+    if (state.destroyed) {
+      return false;
+    }
+    var currentURL = (win.location && win.location.href) || "";
+    if (!isListingDetailRoute(currentURL)) {
+      return false;
+    }
+
+    if (quickMessageState.timerId !== null) {
+      return false;
+    }
+
+    var now = Date.now();
+    if (
+      quickMessageState.lastTriggeredAt > 0 &&
+      now - quickMessageState.lastTriggeredAt < quickMessageDebounceMs
+    ) {
+      return false;
+    }
+
+    quickMessageState.lastTriggeredAt = now;
+    quickMessageState.scheduledURL = currentURL;
+    quickMessageState.timerId = win.setTimeout(function () {
+      var expectedItemID = extractListingItemID(quickMessageState.scheduledURL);
+      quickMessageState.timerId = null;
+      quickMessageState.scheduledURL = null;
+
+      if (state.destroyed) {
+        return;
+      }
+      var activeURL = (win.location && win.location.href) || "";
+      if (!isListingDetailRoute(activeURL)) {
+        return;
+      }
+      var activeItemID = extractListingItemID(activeURL);
+      if (expectedItemID && activeItemID && expectedItemID !== activeItemID) {
+        return;
+      }
+      quickMessageState.lastTriggeredAt = Date.now();
+      emitOpenMessenger("quick_message", activeURL);
+    }, quickMessageDelayMs);
+
+    return true;
+  }
+
+  function handleDocumentKeyDown(event) {
+    if (!event || state.destroyed) {
+      return;
+    }
+    if (!isListingDetailRoute(win.location && win.location.href)) {
+      return;
+    }
+    var isEnter =
+      event.key === "Enter" || (!event.key && event.keyCode === 13);
+    if (
+      !isEnter ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.isComposing ||
+      event.repeat
+    ) {
+      return;
+    }
+
+    var targetEl =
+      event.target && event.target.nodeType === 1
+        ? event.target
+        : event.target && event.target.parentElement
+          ? event.target.parentElement
+          : null;
+    if (!targetEl) {
+      return;
+    }
+
+    var inputEl = null;
+    if (targetEl.tagName === "INPUT" || targetEl.tagName === "TEXTAREA") {
+      inputEl = targetEl;
+    } else if (typeof targetEl.closest === "function") {
+      inputEl = targetEl.closest('[contenteditable="true"]');
+    }
+
+    if (!inputEl || !isQuickMessageInput(inputEl)) {
+      return;
+    }
+    if (!containerHasQuickMessageContext(inputEl)) {
+      return;
+    }
+    if (getQuickMessageInputText(inputEl).length === 0) {
+      return;
+    }
+
+    // Do NOT preventDefault or stopPropagation: Facebook must send the message
+    // first so the real Marketplace-linked thread (item photo + price) is created.
+    scheduleQuickMessageHandoff();
+  }
+
   // Wrap history.pushState and history.replaceState to intercept React SPA transitions.
   var originalPushState =
     win.history && typeof win.history.pushState === "function"
@@ -1763,7 +2258,16 @@
 
       if (hasTargetURL) {
         var decision = classifyURL(String(targetURL), win.location.href);
+        if (decision.action === "openMessenger") {
+          cancelPendingQuickMessageHandoff(true);
+          if (state.filtersDrawerOpen) {
+            setFiltersDrawerOpen(false);
+          }
+          emitOpenMessenger("spa_route", decision.url);
+          return;
+        }
         if (decision.action === "redirectToMarketplace") {
+          cancelPendingQuickMessageHandoff(true);
           emitBlockedRoute(decision.url, decision.reason);
           redirectToMarketplace();
           return;
@@ -1775,6 +2279,7 @@
       }
 
       var result = originalMethod(historyState, unusedTitle, targetURL);
+      handlePossibleRouteExitForQuickMessage(win.location.href);
       syncLayoutState(win.location.href);
       if (hasTargetURL) {
         emitRouteChanged(win.location.href);
@@ -1793,7 +2298,15 @@
   function handlePopState() {
     var currentURL = win.location && win.location.href;
     var decision = classifyURL(currentURL);
+    if (decision.action === "openMessenger") {
+      cancelPendingQuickMessageHandoff(true);
+      syncLayoutState(currentURL);
+      emitOpenMessenger("popstate", decision.url);
+      redirectToMarketplace();
+      return;
+    }
     if (decision.action === "redirectToMarketplace") {
+      cancelPendingQuickMessageHandoff(true);
       syncLayoutState(currentURL);
       emitBlockedRoute(decision.url, decision.reason);
       redirectToMarketplace();
@@ -1804,6 +2317,7 @@
       emitBlockedRoute(decision.url, decision.reason);
       return;
     }
+    handlePossibleRouteExitForQuickMessage(currentURL);
     syncLayoutState(currentURL);
     emitRouteChanged(currentURL);
   }
@@ -1864,6 +2378,21 @@
           !/^javascript:/i.test(trimmedHref)
         ) {
           var decision = classifyURL(trimmedHref, win.location.href);
+          if (decision.action === "openMessenger") {
+            event.preventDefault();
+            if (typeof event.stopPropagation === "function") {
+              event.stopPropagation();
+            }
+            if (typeof event.stopImmediatePropagation === "function") {
+              event.stopImmediatePropagation();
+            }
+            if (state.filtersDrawerOpen) {
+              setFiltersDrawerOpen(false);
+            }
+            emitOpenMessenger("link_click", decision.url);
+            return;
+          }
+
           if (decision.action === "block") {
             event.preventDefault();
             if (typeof event.stopPropagation === "function") {
@@ -1910,9 +2439,31 @@
         setFiltersDrawerOpen(false);
       }
     }
+
+    if (
+      isListingDetailRoute(win.location && win.location.href) &&
+      targetEl &&
+      typeof targetEl.closest === "function"
+    ) {
+      var sendControl = targetEl.closest(
+        'button, [role="button"], input[type="submit"]'
+      );
+      if (sendControl && isQuickMessageSendControl(sendControl)) {
+        var inputs = findAssociatedQuickMessageInputsForSend(sendControl);
+        for (var i = 0; i < inputs.length; i += 1) {
+          if (getQuickMessageInputText(inputs[i]).length > 0) {
+            // Do NOT preventDefault or stopPropagation so Facebook submits
+            // the message and creates the Marketplace-linked thread first.
+            scheduleQuickMessageHandoff();
+            break;
+          }
+        }
+      }
+    }
   }
 
   doc.addEventListener("click", handleDocumentClick, true);
+  doc.addEventListener("keydown", handleDocumentKeyDown, true);
 
   function handleDOMContentLoaded() {
     syncLayoutState(win.location.href);
@@ -1943,6 +2494,7 @@
       return;
     }
     closeFiltersDrawerForInactiveLayout();
+    cancelPendingQuickMessageHandoff(true);
     state.destroyed = true;
     cancelScheduledTagging();
     if (bodyObserver) {
@@ -1963,6 +2515,7 @@
     }
     win.removeEventListener("popstate", handlePopState, false);
     doc.removeEventListener("click", handleDocumentClick, true);
+    doc.removeEventListener("keydown", handleDocumentKeyDown, true);
     doc.removeEventListener("DOMContentLoaded", handleDOMContentLoaded, false);
     if (doc.documentElement && doc.documentElement.classList) {
       doc.documentElement.classList.remove(ROOT_LAYOUT_CLASS);
@@ -1978,6 +2531,8 @@
     filtersOpenClass: FILTERS_OPEN_CLASS,
     marketplaceHomeURL: MARKETPLACE_HOME_URL,
     mobileViewportContent: MOBILE_VIEWPORT_CONTENT,
+    quickMessageDelayMs: quickMessageDelayMs,
+    quickMessageDebounceMs: quickMessageDebounceMs,
     isLayoutEnabled: function () {
       return state.layoutEnabled;
     },
@@ -2002,7 +2557,10 @@
   var initialURL = win.location && win.location.href;
   var initialDecision = classifyURL(initialURL);
   syncLayoutState(initialURL);
-  if (initialDecision.action === "redirectToMarketplace") {
+  if (initialDecision.action === "openMessenger") {
+    emitOpenMessenger("initial_route", initialDecision.url);
+    redirectToMarketplace();
+  } else if (initialDecision.action === "redirectToMarketplace") {
     emitBlockedRoute(initialDecision.url, initialDecision.reason);
     redirectToMarketplace();
   } else if (initialDecision.action === "allow" && isHTTPURL(initialURL)) {

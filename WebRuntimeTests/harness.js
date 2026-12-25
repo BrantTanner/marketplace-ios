@@ -27,11 +27,14 @@ function createRuntimeEnv({
   url = "https://www.facebook.com/marketplace/",
   html,
   layoutEnabled = true,
+  quickMessageDelayMs,
+  quickMessageDebounceMs,
 }) {
   const messages = {
     routeChanged: [],
     blockedRoute: [],
     filtersStateChanged: [],
+    openMessenger: [],
   };
   const redirects = [];
 
@@ -57,15 +60,27 @@ function createRuntimeEnv({
               messages.filtersStateChanged.push(JSON.parse(JSON.stringify(payload)));
             },
           },
+          openMessenger: {
+            postMessage(payload) {
+              messages.openMessenger.push(JSON.parse(JSON.stringify(payload)));
+            },
+          },
         },
       };
 
-      window.__marketplaceRuntimeConfig = {
+      const runtimeConfig = {
         layoutEnabled,
         navigateTo(destinationURL) {
           redirects.push(destinationURL);
         },
       };
+      if (typeof quickMessageDelayMs === "number") {
+        runtimeConfig.quickMessageDelayMs = quickMessageDelayMs;
+      }
+      if (typeof quickMessageDebounceMs === "number") {
+        runtimeConfig.quickMessageDebounceMs = quickMessageDebounceMs;
+      }
+      window.__marketplaceRuntimeConfig = runtimeConfig;
     },
   });
 
@@ -86,6 +101,7 @@ function createRuntimeEnv({
     messages.routeChanged.length = 0;
     messages.blockedRoute.length = 0;
     messages.filtersStateChanged.length = 0;
+    messages.openMessenger.length = 0;
     redirects.length = 0;
   }
 

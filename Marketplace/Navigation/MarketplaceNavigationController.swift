@@ -42,26 +42,71 @@ struct SystemExternalURLOpener: ExternalURLOpening {
 }
 
 @MainActor
+final class MessengerLauncher {
+    private let externalURLOpener: ExternalURLOpening
+    var onUnavailable: (@MainActor () -> Void)?
+
+    init(
+        externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
+        onUnavailable: (@MainActor () -> Void)? = nil
+    ) {
+        self.externalURLOpener = externalURLOpener
+        self.onUnavailable = onUnavailable
+    }
+
+    func openMessenger(completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        externalURLOpener.open(MarketplaceConfig.messengerAppURL) { [weak self] openedPrimary in
+            if openedPrimary {
+                completion?(true)
+                return
+            }
+
+            guard let self else {
+                completion?(false)
+                return
+            }
+
+            self.externalURLOpener.open(MarketplaceConfig.messengerPublicAppURL) { [weak self] openedFallback in
+                if !openedFallback {
+                    self?.onUnavailable?()
+                }
+                completion?(openedFallback)
+            }
+        }
+    }
+}
+
+@MainActor
 final class MarketplaceNavigationController {
     let config: MarketplaceConfig
     let policy: MarketplaceNavigationPolicy
 
     var onAllowedURLChange: (@MainActor (URL) -> Void)?
+    var onMessengerUnavailable: (@MainActor () -> Void)? {
+        get { messengerLauncher.onUnavailable }
+        set { messengerLauncher.onUnavailable = newValue }
+    }
 
     private let externalURLOpener: ExternalURLOpening
+    private let messengerLauncher: MessengerLauncher
     private var hasLoadedInitialRequest = false
     private var urlObservation: NSKeyValueObservation?
-    private var lastBackstopRedirectedURL: URL?
+    private var lastBackstopHandledURL: URL?
 
     init(
         config: MarketplaceConfig = MarketplaceConfig(),
         policy: MarketplaceNavigationPolicy = MarketplaceNavigationPolicy(),
         externalURLOpener: ExternalURLOpening = SystemExternalURLOpener(),
-        onAllowedURLChange: (@MainActor (URL) -> Void)? = nil
+        onAllowedURLChange: (@MainActor (URL) -> Void)? = nil,
+        onMessengerUnavailable: (@MainActor () -> Void)? = nil
     ) {
         self.config = config
         self.policy = policy
         self.externalURLOpener = externalURLOpener
+        self.messengerLauncher = MessengerLauncher(
+            externalURLOpener: externalURLOpener,
+            onUnavailable: onMessengerUnavailable
+        )
         self.onAllowedURLChange = onAllowedURLChange
     }
 
@@ -71,6 +116,10 @@ final class MarketplaceNavigationController {
         loader.loadRequest(URLRequest(url: config.initialURL))
     }
 
+    func openMessenger(completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        messengerLauncher.openMessenger(completion: completion)
+    }
+
     func decidePolicy(
         for context: NavigationRequestContext,
         in loader: WebViewRequestLoading
@@ -78,7 +127,7 @@ final class MarketplaceNavigationController {
         switch policy.classify(context) {
         case .allow:
             if context.isMainFrame {
-                lastBackstopRedirectedURL = nil
+                lastBackstopHandledURL = nil
             }
             return .allow
 
@@ -91,6 +140,7 @@ final class MarketplaceNavigationController {
             return .cancel
 
         case .openMessenger:
+            openMessenger()
             return .cancel
 
         case .block:
@@ -111,7 +161,7 @@ final class MarketplaceNavigationController {
 
         switch policy.classify(context) {
         case .allow:
-            lastBackstopRedirectedURL = nil
+            lastBackstopHandledURL = nil
             if let originalRequest, originalRequest.url != nil {
                 loader.loadRequest(originalRequest)
             } else if let url = context.url {
@@ -125,7 +175,7 @@ final class MarketplaceNavigationController {
             externalURLOpener.open(externalURL)
 
         case .openMessenger:
-            break
+            openMessenger()
 
         case .block:
             break
@@ -163,17 +213,27 @@ final class MarketplaceNavigationController {
 
         switch policy.classify(url, isMainFrame: true, isUserInitiated: false) {
         case .allow:
-            lastBackstopRedirectedURL = nil
+            lastBackstopHandledURL = nil
             onAllowedURLChange?(url)
 
         case .redirectToMarketplace:
-            guard url != config.initialURL, lastBackstopRedirectedURL != url else {
+            guard url != config.initialURL, lastBackstopHandledURL != url else {
                 return
             }
-            lastBackstopRedirectedURL = url
+            lastBackstopHandledURL = url
             redirectToMarketplace(in: loader)
 
-        case .openExternalSafari, .openMessenger, .block:
+        case .openMessenger:
+            guard lastBackstopHandledURL != url else {
+                return
+            }
+            lastBackstopHandledURL = url
+            openMessenger()
+            if url != config.initialURL {
+                redirectToMarketplace(in: loader)
+            }
+
+        case .openExternalSafari, .block:
             break
         }
     }
@@ -183,13 +243,23 @@ final class MarketplaceNavigationController {
 
         switch policy.classify(url, isMainFrame: true, isUserInitiated: false) {
         case .redirectToMarketplace:
-            guard url != config.initialURL, lastBackstopRedirectedURL != url else {
+            guard url != config.initialURL, lastBackstopHandledURL != url else {
                 return
             }
-            lastBackstopRedirectedURL = url
+            lastBackstopHandledURL = url
             redirectToMarketplace(in: loader)
 
-        case .allow, .openExternalSafari, .openMessenger, .block:
+        case .openMessenger:
+            guard lastBackstopHandledURL != url else {
+                return
+            }
+            lastBackstopHandledURL = url
+            openMessenger()
+            if url != config.initialURL {
+                redirectToMarketplace(in: loader)
+            }
+
+        case .allow, .openExternalSafari, .block:
             break
         }
     }
